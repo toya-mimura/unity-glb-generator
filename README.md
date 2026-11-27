@@ -49,7 +49,7 @@ npm run dev        # http://localhost:8787 を開く → 「生成する」（�
 ## Gemini をつなぐ
 
 1. `.dev.vars.example` を `.dev.vars` にコピーし、`GEMINI_API_KEY` を入れる
-2. `wrangler.jsonc` の `GEMINI_MODEL` を、[モデル一覧](https://ai.google.dev/gemini-api/docs/models)から選んで設定する（既定：`gemini-3.7-flash`）
+2. `wrangler.jsonc` の `GEMINI_MODEL` を、[モデル一覧](https://ai.google.dev/gemini-api/docs/models)から選んで設定する（既定：`gemini-4-hydrogen`）
 3. `npm run dev` → モックのチェックを外して生成
 
 ビューア右側の「生成元」が `gemini` になれば成功です。`mock-fallback` になった場合は、同じ欄に LLM のエラーが表示されます。
