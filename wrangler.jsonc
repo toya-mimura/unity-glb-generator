@@ -1,0 +1,34 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "elf-diorama-poc",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // 確認用ビューア（public/）。/api/* と /scenes/* は Worker が先に処理する
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/scenes/*"]
+  },
+
+  // 生成した GLB / JSON の置き場所
+  "r2_buckets": [
+    { "binding": "SCENES", "bucket_name": "elf-diorama-scenes" }
+  ],
+
+  "vars": {
+    // AI Gateway を使う場合に設定（空なら Gemini API を直接呼ぶ）
+    "CF_ACCOUNT_ID": "",
+    "AI_GATEWAY_ID": "",
+    // https://ai.google.dev/gemini-api/docs/models で使うモデルを選んで書き換える
+    "GEMINI_MODEL": "gemini-3.7-flash"
+  },
+
+  // 秘密情報は vars に書かず、`wrangler secret put` か .dev.vars で渡す：
+  //   GEMINI_API_KEY  … AI Studio の API キー（未設定ならモック生成のみ）
+  //   CF_AIG_TOKEN    … AI Gateway を「認証あり」にした場合のトークン（任意）
+  //   GENERATE_TOKEN  … /api/generate を叩くための合言葉（任意だが本番は推奨）
+
+  "observability": { "enabled": true }
+}

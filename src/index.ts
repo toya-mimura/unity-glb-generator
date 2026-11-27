@@ -1,0 +1,238 @@
+// ELF-MN1 ジオラマ生成 PoC：Worker のエントリポイント
+//
+//   POST /api/generate     プロンプト（＋参照画像）→ 設計JSON → GLB → R2 に保存
+//   GET  /api/scenes       生成履歴（新しい順）
+//   GET  /api/health       設定状況の確認
+//   GET  /scenes/latest.json, /scenes/<id>.glb, /scenes/<id>.json   R2 から配信（Unity もここを読む）
+//   それ以外               public/ の確認用ビューア
+
+import { buildGlb } from "./glb";
+import { designWithGemini, type LlmInput } from "./llm";
+import { mockScene } from "./mock";
+import { normalizeScene, type SceneSpec } from "./schema";
+
+export interface Env {
+  ASSETS: Fetcher;
+  SCENES: R2Bucket;
+  GEMINI_API_KEY?: string;
+  GEMINI_MODEL?: string;
+  CF_ACCOUNT_ID?: string;
+  AI_GATEWAY_ID?: string;
+  CF_AIG_TOKEN?: string;
+  GENERATE_TOKEN?: string;
+}
+
+interface SceneMeta {
+  id: string;
+  title: string;
+  prompt: string;
+  hasImage: boolean;
+  source: "gemini" | "mock" | "mock-fallback" | "spec";
+  model?: string;
+  via?: string;
+  error?: string;
+  createdAt: string;
+  glb: string;
+  json: string;
+  stats: Record<string, number>;
+}
+
+const HISTORY_KEY = "scenes/index.json";
+const LATEST_KEY = "scenes/latest.json";
+const HISTORY_MAX = 50;
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+
+const CORS = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET,POST,OPTIONS",
+  "access-control-allow-headers": "content-type,authorization",
+};
+
+function json(data: unknown, status = 200, extra: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(data, null, 2), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", ...CORS, ...extra },
+  });
+}
+
+function newId(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}-${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}`;
+  const rand = crypto.getRandomValues(new Uint8Array(3));
+  return `${stamp}-${Array.from(rand, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function toBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+function authorized(req: Request, env: Env): boolean {
+  if (!env.GENERATE_TOKEN) return true;
+  return req.headers.get("authorization") === `Bearer ${env.GENERATE_TOKEN}`;
+}
+
+interface GenerateRequest {
+  prompt: string;
+  image?: LlmInput["image"];
+  /** true なら LLM を呼ばずモック生成 */
+  mock: boolean;
+  /** 設計JSONを直接渡してGLB化だけ試す（LLMを使わない） */
+  spec?: unknown;
+}
+
+async function parseGenerateRequest(req: Request): Promise<GenerateRequest> {
+  const type = req.headers.get("content-type") ?? "";
+  if (type.includes("multipart/form-data")) {
+    const form = await req.formData();
+    const prompt = String(form.get("prompt") ?? "");
+    const mock = form.get("mock") === "true" || form.get("mock") === "on";
+    const file = form.get("image");
+    let image: LlmInput["image"];
+    if (file && typeof file === "object" && "arrayBuffer" in file && (file as File).size > 0) {
+      const f = file as File;
+      if (f.size > MAX_IMAGE_BYTES) throw new Error("image is larger than 4MB");
+      if (!/^image\/(png|jpeg|webp)$/.test(f.type)) throw new Error("image must be png, jpeg or webp");
+      image = { mimeType: f.type, base64: toBase64(await f.arrayBuffer()) };
+    }
+    return { prompt, image, mock };
+  }
+  const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+  return {
+    prompt: typeof body.prompt === "string" ? body.prompt : "",
+    mock: body.mock === true,
+    spec: body.spec,
+  };
+}
+
+async function readHistory(env: Env): Promise<SceneMeta[]> {
+  const obj = await env.SCENES.get(HISTORY_KEY);
+  if (!obj) return [];
+  try {
+    return (await obj.json()) as SceneMeta[];
+  } catch {
+    return [];
+  }
+}
+
+async function handleGenerate(req: Request, env: Env): Promise<Response> {
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+
+  let input: GenerateRequest;
+  try {
+    input = await parseGenerateRequest(req);
+  } catch (e) {
+    return json({ error: (e as Error).message }, 400);
+  }
+  const prompt = input.prompt.slice(0, 1000);
+
+  // 1) 設計JSONを用意する
+  let spec: SceneSpec;
+  let source: SceneMeta["source"];
+  let model: string | undefined;
+  let via: string | undefined;
+  let error: string | undefined;
+
+  if (input.spec !== undefined) {
+    try {
+      spec = normalizeScene(input.spec);
+      source = "spec";
+    } catch (e) {
+      return json({ error: `invalid spec: ${(e as Error).message}` }, 400);
+    }
+  } else if (input.mock || !env.GEMINI_API_KEY) {
+    spec = mockScene(prompt);
+    source = "mock";
+  } else {
+    try {
+      const r = await designWithGemini(env, { prompt, image: input.image });
+      spec = r.spec;
+      model = r.model;
+      via = r.via;
+      source = "gemini";
+    } catch (e) {
+      // PoC では止めずにモックで続行し、理由を記録する（後で Workers AI フォールバックに差し替える）
+      error = (e as Error).message;
+      console.error("LLM failed, falling back to mock:", error);
+      spec = mockScene(prompt);
+      source = "mock-fallback";
+    }
+  }
+
+  // 2) GLB を組み立てる
+  const id = newId();
+  const { glb, stats } = await buildGlb(spec, `${id}:${prompt}`);
+
+  // 3) R2 に保存
+  const meta: SceneMeta = {
+    id,
+    title: spec.title,
+    prompt,
+    hasImage: !!input.image,
+    source,
+    model,
+    via,
+    error,
+    createdAt: new Date().toISOString(),
+    glb: `/scenes/${id}.glb`,
+    json: `/scenes/${id}.json`,
+    stats,
+  };
+
+  await Promise.all([
+    env.SCENES.put(`scenes/${id}.glb`, glb, { httpMetadata: { contentType: "model/gltf-binary" } }),
+    env.SCENES.put(`scenes/${id}.json`, JSON.stringify({ meta, spec }, null, 2), {
+      httpMetadata: { contentType: "application/json" },
+    }),
+  ]);
+  const history = [meta, ...(await readHistory(env))].slice(0, HISTORY_MAX);
+  await Promise.all([
+    env.SCENES.put(HISTORY_KEY, JSON.stringify(history), { httpMetadata: { contentType: "application/json" } }),
+    env.SCENES.put(LATEST_KEY, JSON.stringify(meta, null, 2), { httpMetadata: { contentType: "application/json" } }),
+  ]);
+
+  return json({ ...meta, spec }, 201);
+}
+
+async function serveScene(path: string, env: Env): Promise<Response> {
+  // /scenes/<id>.glb, /scenes/<id>.json, /scenes/latest.json だけを許可
+  const m = path.match(/^\/scenes\/(latest\.json|[0-9]{8}-[0-9]{6}-[0-9a-f]{6}\.(glb|json))$/);
+  if (!m) return json({ error: "not found" }, 404);
+  const obj = await env.SCENES.get(path.slice(1));
+  if (!obj) return json({ error: "not found" }, 404);
+  const headers = new Headers(CORS);
+  obj.writeHttpMetadata(headers);
+  headers.set("etag", obj.httpEtag);
+  headers.set("cache-control", path.endsWith("latest.json") ? "no-store" : "public, max-age=31536000, immutable");
+  return new Response(obj.body, { headers });
+}
+
+export default {
+  async fetch(req: Request, env: Env): Promise<Response> {
+    const url = new URL(req.url);
+    if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
+
+    try {
+      if (url.pathname === "/api/generate" && req.method === "POST") return await handleGenerate(req, env);
+      if (url.pathname === "/api/scenes" && req.method === "GET") return json(await readHistory(env));
+      if (url.pathname === "/api/health") {
+        return json({
+          ok: true,
+          llm: env.GEMINI_API_KEY ? "gemini" : "mock-only",
+          model: env.GEMINI_MODEL,
+          gateway: env.CF_ACCOUNT_ID && env.AI_GATEWAY_ID ? "ai-gateway" : "direct",
+          auth: env.GENERATE_TOKEN ? "token-required" : "open",
+        });
+      }
+      if (url.pathname.startsWith("/scenes/") && req.method === "GET") return await serveScene(url.pathname, env);
+      if (url.pathname.startsWith("/api/")) return json({ error: "not found" }, 404);
+    } catch (e) {
+      console.error(e);
+      return json({ error: (e as Error).message }, 500);
+    }
+    return env.ASSETS.fetch(req);
+  },
+} satisfies ExportedHandler<Env>;

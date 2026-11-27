@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ELF-MN1 Diorama PoC</title>
+<style>
+  :root {
+    --bg: #12141c; --panel: #1b1e29; --line: #2c3142; --text: #e8eaf2; --muted: #9aa1b5;
+    --accent: #8fa8ff; --ok: #7fd6a0; --warn: #ffcf7a; --err: #ff8a8a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  header { padding: 12px 20px; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; }
+  header .status { color: var(--muted); font-size: 12px; }
+  main { display: grid; grid-template-columns: 320px auto 300px; gap: 20px; padding: 20px; align-items: start; }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  h2 { font-size: 13px; margin: 0 0 10px; color: var(--muted); font-weight: 600; letter-spacing: .02em; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 12px 0 4px; }
+  textarea, input[type=text], input[type=password] { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px; font: inherit; }
+  textarea { min-height: 96px; resize: vertical; }
+  .row { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+  button { background: var(--accent); color: #0d1020; border: 0; border-radius: 6px; padding: 9px 14px; font: inherit; font-weight: 600; cursor: pointer; }
+  button.secondary { background: transparent; color: var(--text); border: 1px solid var(--line); font-weight: 500; }
+  button:disabled { opacity: .5; cursor: wait; }
+  .stage { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  #viewport { width: min(calc((100vh - 150px) * 9 / 16), 100%); aspect-ratio: 9 / 16; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); background: #000; position: relative; }
+  #viewport canvas { display: block; width: 100%; height: 100%; }
+  #overlay { position: absolute; inset: 0; display: none; place-items: center; background: rgba(10,12,20,.55); color: var(--text); font-weight: 600; }
+  .toggles { display: flex; gap: 14px; color: var(--muted); font-size: 12px; flex-wrap: wrap; justify-content: center; }
+  .toggles label { display: inline-flex; gap: 6px; align-items: center; margin: 0; }
+  dl { display: grid; grid-template-columns: 84px 1fr; gap: 4px 8px; margin: 0; font-size: 12px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; word-break: break-all; }
+  .msg { margin-top: 10px; font-size: 12px; min-height: 1.5em; }
+  .msg.err { color: var(--err); } .msg.ok { color: var(--ok); } .msg.warn { color: var(--warn); }
+  ul#history { list-style: none; margin: 0; padding: 0; max-height: 46vh; overflow: auto; }
+  ul#history li { padding: 8px; border-radius: 6px; cursor: pointer; border: 1px solid transparent; }
+  ul#history li:hover { background: var(--bg); }
+  ul#history li.active { border-color: var(--accent); }
+  ul#history .t { font-weight: 600; font-size: 13px; }
+  ul#history .s { color: var(--muted); font-size: 11px; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: middle; margin-right: 4px; border: 1px solid rgba(255,255,255,.2); }
+  code { font-size: 11px; color: var(--muted); }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<header>
+  <h1>ELF-MN1 Diorama PoC</h1>
+  <span class="status" id="health">checking…</span>
+</header>
+<main>
+  <section>
+    <h2>生成</h2>
+    <label for="prompt">プロンプト</label>
+    <textarea id="prompt" placeholder="例：夕暮れの浮島に小さな灯台と港町。屋根はミントグリーン。"></textarea>
+    <label for="image">参照画像（任意・4MBまで）</label>
+    <input id="image" type="file" accept="image/png,image/jpeg,image/webp" />
+    <label for="token">合言葉（GENERATE_TOKEN を設定した場合）</label>
+    <input id="token" type="password" autocomplete="off" />
+    <div class="row">
+      <label style="margin:0;display:flex;gap:6px;align-items:center;color:var(--text)"><input id="mock" type="checkbox" /> モック（LLMを使わない）</label>
+    </div>
+    <div class="row">
+      <button id="generate">生成する</button>
+      <button id="latest" class="secondary">最新を表示</button>
+    </div>
+    <div class="msg" id="msg"></div>
+  </section>
+
+  <div class="stage">
+    <div id="viewport"><div id="overlay">生成中…</div></div>
+    <div class="toggles">
+      <label><input id="rotate" type="checkbox" checked /> 自動回転</label>
+      <label><input id="bounds" type="checkbox" checked /> 収まる箱（1×1×1.8）</label>
+      <label><input id="bloom" type="checkbox" checked /> ブルーム（mood.bloom）</label>
+    </div>
+    <code>9:16 の枠は MN1 のおおよその見え方の目安（実機の比率は SDK で要確認）</code>
+  </div>
+
+  <div>
+    <section>
+      <h2>このシーン</h2>
+      <dl id="info"><dt>—</dt><dd>まだ読み込んでいません</dd></dl>
+    </section>
+    <section style="margin-top:20px">
+      <h2>履歴</h2>
+      <ul id="history"></ul>
+    </section>
+  </div>
+</main>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k) { try { return localStorage.getItem(k) ?? ""; } catch { return ""; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
+$("token").value = store.get("diorama-token");
+
+// ---------- three.js ----------
+const viewport = $("viewport");
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+viewport.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color("#1d2236");
+const camera = new THREE.PerspectiveCamera(28, 9 / 16, 0.05, 50);
+camera.position.set(1.6, 1.3, 4.9);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.85, 0);
+controls.enableDamping = true;
+controls.autoRotate = true;
+controls.autoRotateSpeed = 1.2;
+
+const hemi = new THREE.HemisphereLight("#b9c8ff", "#2a2233", 1.2);
+scene.add(hemi);
+
+const boundsBox = new THREE.Box3Helper(new THREE.Box3(new THREE.Vector3(-0.5, 0, -0.5), new THREE.Vector3(0.5, 1.8, 0.5)), 0x5a6488);
+scene.add(boundsBox);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.35, 0.4, 0.85);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+function resize() {
+  const w = viewport.clientWidth, h = viewport.clientHeight;
+  renderer.setSize(w, h, false);
+  composer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(viewport);
+
+let current = null;
+let currentMood = null;
+const loader = new GLTFLoader();
+
+function applyMood(mood) {
+  currentMood = mood;
+  if (!mood) return;
+  scene.background = new THREE.Color(mood.background);
+  hemi.color = new THREE.Color(mood.ambientColor);
+  bloomPass.strength = $("bloom").checked ? 0.15 + mood.bloom * 1.2 : 0;
+}
+
+async function loadScene(meta) {
+  const gltf = await loader.loadAsync(meta.glb);
+  if (current) {
+    scene.remove(current);
+    current.traverse((o) => { o.geometry?.dispose?.(); });
+  }
+  current = gltf.scene;
+  scene.add(current);
+  const mood = current.userData?.mood ?? current.getObjectByName("DioramaRoot")?.userData?.mood;
+  applyMood(mood);
+  renderInfo(meta, mood);
+  document.querySelectorAll("#history li").forEach((li) => li.classList.toggle("active", li.dataset.id === meta.id));
+}
+
+function renderInfo(meta, mood) {
+  const sw = (c) => `<span class="swatch" style="background:${c}"></span>${c}`;
+  const rows = [
+    ["タイトル", meta.title],
+    ["プロンプト", meta.prompt || "（なし）"],
+    ["生成元", `${meta.source}${meta.model ? " / " + meta.model : ""}${meta.via ? " / " + meta.via : ""}${meta.hasImage ? " / 画像あり" : ""}`],
+    ["統計", meta.stats ? `${meta.stats.objects} objects · ${meta.stats.triangles} tris · ${meta.stats.materials} mats · ${meta.stats.lights} lights` : ""],
+    ["作成", new Date(meta.createdAt).toLocaleString()],
+    ["GLB", `<a href="${meta.glb}" style="color:var(--accent)">${meta.glb}</a>`],
+    ["JSON", `<a href="${meta.json}" style="color:var(--accent)">${meta.json}</a>`],
+  ];
+  if (mood) {
+    rows.push(["太陽", `${sw(mood.sunColor)} az ${Math.round(mood.sunAzimuth)}° / el ${Math.round(mood.sunElevation)}°`]);
+    rows.push(["環境光", sw(mood.ambientColor)], ["背景", sw(mood.background)], ["ブルーム", mood.bloom]);
+  }
+  if (meta.error) rows.push(["LLMエラー", `<span style="color:var(--err)">${escapeHtml(meta.error)}</span>`]);
+  $("info").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${typeof v === "string" && !v.startsWith("<") && !v.includes("swatch") ? escapeHtml(v) : v}</dd>`).join("");
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+function msg(text, kind = "") {
+  $("msg").textContent = text;
+  $("msg").className = "msg " + kind;
+}
+
+async function refreshHistory() {
+  const res = await fetch("/api/scenes");
+  const list = res.ok ? await res.json() : [];
+  $("history").innerHTML = "";
+  for (const m of list) {
+    const li = document.createElement("li");
+    li.dataset.id = m.id;
+    li.innerHTML = `<div class="t">${escapeHtml(m.title)}</div><div class="s">${escapeHtml(m.source)} · ${new Date(m.createdAt).toLocaleString()}</div>`;
+    li.onclick = () => loadScene(m).catch((e) => msg(e.message, "err"));
+    $("history").append(li);
+  }
+  return list;
+}
+
+async function generate() {
+  const btn = $("generate");
+  btn.disabled = true;
+  $("overlay").style.display = "grid";
+  msg("生成中…（LLM を使う場合は数十秒かかることがあります）");
+  store.set("diorama-token", $("token").value);
+  try {
+    const form = new FormData();
+    form.set("prompt", $("prompt").value);
+    form.set("mock", $("mock").checked ? "true" : "false");
+    const file = $("image").files[0];
+    if (file) form.set("image", file);
+    const headers = {};
+    if ($("token").value) headers.authorization = `Bearer ${$("token").value}`;
+    const res = await fetch("/api/generate", { method: "POST", body: form, headers });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    await refreshHistory();
+    await loadScene(data);
+    if (data.source === "mock-fallback") msg("LLM が失敗したためモックで生成しました（右のLLMエラー参照）", "warn");
+    else msg(`生成しました：${data.title}`, "ok");
+  } catch (e) {
+    msg(e.message, "err");
+  } finally {
+    btn.disabled = false;
+    $("overlay").style.display = "none";
+  }
+}
+
+$("generate").onclick = generate;
+$("latest").onclick = async () => {
+  const res = await fetch("/scenes/latest.json", { cache: "no-store" });
+  if (!res.ok) return msg("まだ生成されたシーンがありません", "warn");
+  await loadScene(await res.json());
+};
+$("rotate").onchange = (e) => (controls.autoRotate = e.target.checked);
+$("bounds").onchange = (e) => (boundsBox.visible = e.target.checked);
+$("bloom").onchange = () => applyMood(currentMood);
+
+fetch("/api/health").then((r) => r.json()).then((h) => {
+  $("health").textContent = `LLM: ${h.llm}${h.model ? " (" + h.model + ")" : ""} · ${h.gateway} · ${h.auth}`;
+  if (h.llm === "mock-only") $("mock").checked = true;
+}).catch(() => ($("health").textContent = "health check failed"));
+
+refreshHistory().then((list) => list[0] && loadScene(list[0])).catch(() => {});
+
+renderer.setAnimationLoop(() => {
+  controls.update();
+  composer.render();
+});
+</script>
+</body>
+</html>
