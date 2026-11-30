@@ -13,6 +13,14 @@
   },
 
   // 生成した GLB / JSON の置き場所
+  // LLM が書いたコードを実行する隔離ブラウザ（Browser Run）
+  "browser": { "binding": "BROWSER" },
+
+  // コード生成ジョブ（Gemini → Browser Run → R2）
+  "workflows": [
+    { "name": "elf-diorama-generate", "binding": "GENERATE", "class_name": "GenerateWorkflow" }
+  ],
+
   "r2_buckets": [
     { "binding": "SCENES", "bucket_name": "elf-diorama-scenes" }
   ],
@@ -22,7 +30,9 @@
     "CF_ACCOUNT_ID": "",
     "AI_GATEWAY_ID": "",
     // https://ai.google.dev/gemini-api/docs/models で使うモデルを選んで書き換える
-    "GEMINI_MODEL": "gemini-3.7-flash"
+    "GEMINI_MODEL": "gemini-4-hydrogen",
+    // Browser Run が開くハーネスの公開URL。空ならリクエスト元のオリジンを使う（定時実行を足すときに設定）
+    "PUBLIC_ORIGIN": ""
   },
 
   // 秘密情報は vars に書かず、`wrangler secret put` か .dev.vars で渡す：

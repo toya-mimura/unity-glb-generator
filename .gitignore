@@ -1,0 +1,7 @@
+node_modules/
+.wrangler/
+.dev.vars
+out/
+*.log
+.DS_Store
+public/vendor/

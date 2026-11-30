@@ -2,17 +2,22 @@
   "name": "elf-diorama-poc",
   "version": "0.1.0",
   "private": true,
-  "description": "ELF-MN1向け：AIが設計したローポリ縦長ジオラマを Cloudflare Workers だけで GLB 化して R2 に保存する PoC",
+  "description": "ELF-MN1向け：AIが毎回フルスクラッチで作る縦長ジオラマを、Cloudflare（Workers / Browser Run / Workflows / R2）だけで GLB 化する PoC",
   "type": "module",
   "scripts": {
+    "vendor": "node scripts/vendor-three.mjs",
+    "predev": "npm run vendor",
     "dev": "wrangler dev",
+    "predeploy": "npm run vendor",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
     "smoke": "tsx scripts/smoke.ts"
   },
   "dependencies": {
+    "@cloudflare/puppeteer": "^2.0.1",
     "@gltf-transform/core": "^4.5.1",
-    "@gltf-transform/extensions": "^4.5.1"
+    "@gltf-transform/extensions": "^4.5.1",
+    "three": "^0.187.0"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261127.1",
