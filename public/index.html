@@ -19,7 +19,7 @@
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
   h2 { font-size: 13px; margin: 0 0 10px; color: var(--muted); font-weight: 600; letter-spacing: .02em; }
   label { display: block; font-size: 12px; color: var(--muted); margin: 12px 0 4px; }
-  textarea, input[type=text], input[type=password] { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px; font: inherit; }
+  textarea, input[type=text], input[type=password], input[type=number], select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px; font: inherit; }
   textarea { min-height: 96px; resize: vertical; }
   .row { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
   button { background: var(--accent); color: #0d1020; border: 0; border-radius: 6px; padding: 9px 14px; font: inherit; font-weight: 600; cursor: pointer; }
@@ -44,6 +44,13 @@
   ul#history .s { color: var(--muted); font-size: 11px; }
   .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: middle; margin-right: 4px; border: 1px solid rgba(255,255,255,.2); }
   code { font-size: 11px; color: var(--muted); }
+  .interval { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .switch { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .switch h2 { margin: 0; }
+  .switch label { margin: 0; display: inline-flex; gap: 6px; align-items: center; color: var(--text); font-size: 13px; }
+  .pill { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .pill.on { color: var(--ok); border-color: var(--ok); }
+  #schedTextarea { min-height: 56px; }
 </style>
 <script type="importmap">
 { "imports": {
@@ -58,8 +65,11 @@
   <span class="status" id="health">checking…</span>
 </header>
 <main>
+  <div>
   <section>
     <h2>生成</h2>
+    <label for="model">モデル</label>
+    <select id="model"></select>
     <label for="prompt">プロンプト</label>
     <textarea id="prompt" placeholder="例：夕暮れの浮島に小さな灯台と港町。屋根はミントグリーン。"></textarea>
     <label for="image">参照画像（任意・4MBまで）</label>
@@ -75,6 +85,35 @@
     </div>
     <div class="msg" id="msg"></div>
   </section>
+
+  <section style="margin-top:20px">
+    <div class="switch">
+      <h2>定時生成 <span class="pill" id="schedPill">OFF</span></h2>
+      <label><input id="schedEnabled" type="checkbox" /> ON</label>
+    </div>
+    <label>間隔</label>
+    <div class="interval">
+      <input id="schedValue" type="number" min="1" step="1" />
+      <select id="schedUnit">
+        <option value="minutes">分ごと</option>
+        <option value="hours">時間ごと</option>
+      </select>
+    </div>
+    <label for="schedModel">モデル</label>
+    <select id="schedModel"></select>
+    <label for="schedTextarea">プロンプト（空なら毎回おまかせ）</label>
+    <textarea id="schedTextarea" placeholder="例：季節ごとに変わる浮島の町"></textarea>
+    <div class="row">
+      <label style="margin:0;display:flex;gap:6px;align-items:center;color:var(--text)"><input id="schedMock" type="checkbox" /> モック（LLMを使わない）</label>
+    </div>
+    <div class="row">
+      <button id="schedSave">Save</button>
+      <button id="schedReload" class="secondary">再読込</button>
+    </div>
+    <dl id="schedInfo" style="margin-top:12px"></dl>
+    <div class="msg" id="schedMsg"></div>
+  </section>
+  </div>
 
   <div class="stage">
     <div id="viewport"><div id="overlay">生成中…</div></div>
@@ -184,7 +223,7 @@ function renderInfo(meta, mood) {
   const rows = [
     ["タイトル", meta.title],
     ["プロンプト", meta.prompt || "（なし）"],
-    ["生成元", `${meta.source}${meta.model ? " / " + meta.model : ""}${meta.via ? " / " + meta.via : ""}${meta.hasImage ? " / 画像あり" : ""}`],
+    ["生成元", `${meta.source}${meta.model ? " / " + meta.model : ""}${meta.via ? " / " + meta.via : ""}${meta.hasImage ? " / 画像あり" : ""}${meta.trigger === "schedule" ? " / 定時" : ""}`],
     ["統計", meta.stats ? `${meta.stats.objects} objects · ${meta.stats.triangles} tris · ${meta.stats.materials} mats · ${meta.stats.lights} lights` : ""],
     ["作成", new Date(meta.createdAt).toLocaleString()],
     ["GLB", `<a href="${meta.glb}" style="color:var(--accent)">${meta.glb}</a>`],
@@ -231,6 +270,8 @@ async function generate() {
     const form = new FormData();
     form.set("prompt", $("prompt").value);
     form.set("mock", $("mock").checked ? "true" : "false");
+    form.set("model", $("model").value);
+    store.set("diorama-model", $("model").value);
     const file = $("image").files[0];
     if (file) form.set("image", file);
     const headers = {};
@@ -260,10 +301,90 @@ $("rotate").onchange = (e) => (controls.autoRotate = e.target.checked);
 $("bounds").onchange = (e) => (boundsBox.visible = e.target.checked);
 $("bloom").onchange = () => applyMood(currentMood);
 
+function fillModels(select, models, value) {
+  select.innerHTML = models.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join("");
+  if (models.includes(value)) select.value = value;
+}
+
 fetch("/api/health").then((r) => r.json()).then((h) => {
   $("health").textContent = `LLM: ${h.llm}${h.model ? " (" + h.model + ")" : ""} · ${h.gateway} · ${h.auth}`;
   if (h.llm === "mock-only") $("mock").checked = true;
+  fillModels($("model"), h.models ?? [h.model], store.get("diorama-model") || h.model);
 }).catch(() => ($("health").textContent = "health check failed"));
+
+// ---------- 定時生成 ----------
+function schedMsg(text, kind = "") {
+  $("schedMsg").textContent = text;
+  $("schedMsg").className = "msg " + kind;
+}
+
+function renderSchedule(data) {
+  const s = data.settings;
+  fillModels($("schedModel"), data.models, s.model);
+  $("schedEnabled").checked = s.enabled;
+  $("schedValue").value = s.intervalValue;
+  $("schedUnit").value = s.intervalUnit;
+  $("schedTextarea").value = s.prompt;
+  $("schedMock").checked = s.mock;
+  applyLimits(data.limits);
+  $("schedPill").textContent = s.enabled ? "ON" : "OFF";
+  $("schedPill").classList.toggle("on", s.enabled);
+  const t = (iso) => (iso ? new Date(iso).toLocaleString() : "—");
+  const rows = [
+    ["次回", s.enabled ? t(data.nextRunAt) : "停止中"],
+    ["前回", t(data.state.lastRunAt)],
+    ["前回の結果", data.state.lastSceneId ?? "—"],
+    ["保存", t(s.updatedAt)],
+  ];
+  if (data.state.lastError) rows.push(["エラー", `<span style="color:var(--err)">${escapeHtml(data.state.lastError)}</span>`]);
+  $("schedInfo").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v.startsWith("<") ? v : escapeHtml(v)}</dd>`).join("");
+}
+
+let limits = null;
+function applyLimits(l) {
+  if (l) limits = l;
+  const lim = limits?.[$("schedUnit").value];
+  if (lim) { $("schedValue").min = lim.min; $("schedValue").max = lim.max; }
+}
+$("schedUnit").onchange = () => applyLimits();
+
+async function loadSchedule() {
+  const res = await fetch("/api/settings", { cache: "no-store" });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  renderSchedule(data);
+  return data;
+}
+
+$("schedSave").onclick = async () => {
+  const btn = $("schedSave");
+  btn.disabled = true;
+  store.set("diorama-token", $("token").value);
+  try {
+    const headers = { "content-type": "application/json" };
+    if ($("token").value) headers.authorization = `Bearer ${$("token").value}`;
+    const body = {
+      enabled: $("schedEnabled").checked,
+      intervalValue: Number($("schedValue").value),
+      intervalUnit: $("schedUnit").value,
+      model: $("schedModel").value,
+      prompt: $("schedTextarea").value,
+      mock: $("schedMock").checked,
+    };
+    const res = await fetch("/api/settings", { method: "POST", headers, body: JSON.stringify(body) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error === "unauthorized" ? "合言葉が違います（上の「合言葉」欄）" : data.error || res.statusText);
+    renderSchedule(data);
+    const s = data.settings;
+    schedMsg(s.enabled ? `保存しました：${s.intervalValue}${s.intervalUnit === "hours" ? "時間" : "分"}ごとに生成します` : "保存しました：定時生成は OFF です", "ok");
+  } catch (e) {
+    schedMsg(e.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+};
+$("schedReload").onclick = () => loadSchedule().then(() => schedMsg("")).catch((e) => schedMsg(e.message, "err"));
+loadSchedule().catch((e) => schedMsg(e.message, "err"));
 
 refreshHistory().then((list) => list[0] && loadScene(list[0])).catch(() => {});
 

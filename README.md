@@ -49,7 +49,8 @@ npm run dev        # http://localhost:8787 を開く → 「生成する」（�
 ## Gemini をつなぐ
 
 1. `.dev.vars.example` を `.dev.vars` にコピーし、`GEMINI_API_KEY` を入れる
-2. `wrangler.jsonc` の `GEMINI_MODEL` を、[モデル一覧](https://ai.google.dev/gemini-api/docs/models)から選んで設定する（既定：`gemini-4-hydrogen`）
+2. モデルはビューアの「モデル」欄で `gemini-4-hydrogen`（既定）/ `gemini-4-neon` から選べる。
+   既定は `wrangler.jsonc` の `GEMINI_MODEL`、選べる一覧は `src/llm.ts` の `GEMINI_MODELS`
 3. `npm run dev` → モックのチェックを外して生成
 
 ビューア右側の「生成元」が `gemini` になれば成功です。`mock-fallback` になった場合は、同じ欄に LLM のエラーが表示されます。
@@ -74,6 +75,25 @@ npm run deploy
 
 `GENERATE_TOKEN` を設定すると、`POST /api/generate` に `Authorization: Bearer <合言葉>` が必要になります（ビューアの「合言葉」欄に入れる）。
 閲覧系（`/scenes/*`、`/api/scenes`）は認証なしで読めます。Unity からの取得を簡単にするためです。
+
+## 定時生成（Cron）
+
+Cron Trigger が毎分 Worker を起こし、R2 の `config/settings.json` を見て「ON かつ前回から間隔が経っていれば」1件生成します。
+OFF の間は R2 を1回読むだけで終わるので、LLM の費用はかかりません。
+
+- ビューアの「定時生成」欄で ON/OFF・間隔（1〜1440 分ごと / 1〜168 時間ごと）・モデル・プロンプトを設定して **Save**
+- OFF → ON にすると、次の Cron（1分以内）ですぐ1件生成し、そこから間隔を数えます
+- 実行状態（前回時刻・結果・エラー）は `config/schedule-state.json`。生成物には `trigger: "schedule"` が付きます
+- ローカルで試す：`npx wrangler dev --test-scheduled` → `curl "http://localhost:8787/__scheduled?cron=*+*+*+*+*"`
+
+```bash
+curl https://<worker>/api/settings          # 設定・次回予定・前回結果
+# 一部だけでも送れる（Unity アプリの起動/終了で ON/OFF する想定）
+curl -X POST https://<worker>/api/settings -H 'authorization: Bearer <GENERATE_TOKEN>' \
+  -H 'content-type: application/json' -d '{"enabled":false}'
+curl -X POST https://<worker>/api/settings -H 'content-type: application/json' \
+  -d '{"enabled":true,"intervalValue":30,"intervalUnit":"minutes","model":"gemini-4-neon"}'
+```
 
 ## API
 
@@ -128,7 +148,7 @@ curl https://<worker>/api/scenes           # 履歴（新しい順、最大50件
 
 - 本物の Gemini 呼び出しは、作成環境の都合で未検証です（リクエスト形式は公式ドキュメント準拠）。最初の実行でエラーが出たら、ビューアの「LLMエラー」欄を確認してください
 - LLM 失敗時は Workers AI ではなくモックにフォールバックします（PoC 用）
-- 定時生成（Cron）、生成の ON/OFF トグル、Workflow によるジョブ化はまだありません
+- Workflow によるジョブ化はまだありません（定時生成は Cron の実行時間内で1件ずつ同期的に作ります）
 - 履歴（`scenes/index.json`）は同時に生成すると取りこぼす可能性があります（PoC では許容）
 - GLB は非インデックスの float 頂点です（1シーン 200KB 前後）。必要なら量子化や Draco/Meshopt で軽くできます
 - ビューアの 9:16 は目安です。MN1 の実際の比率は SDK で確認してください

@@ -23,6 +23,8 @@
 - **Worker のコードは DOM / WebGL / Node 専用 API に依存しない**（`src/` は Workers と Node の両方で動くこと。`scripts/` は Node 専用で可）
 - 形を増やすときは `src/prefabs.ts` に kind を足し、`schema.ts` の `PREFAB_KINDS` と `SYSTEM_PROMPT` の説明も更新する
 - GLB は最後に必ず `BOUNDS`（1×1×1.8）に収め直す（`src/glb.ts`）。LLM の座標の多少のズレはここで吸収する
+- Gemini のモデルは `src/llm.ts` の `GEMINI_MODELS` だけを許可する（それ以外の指定は既定に戻す）
+- 定時生成の設定（`config/settings.json`）と実行状態（`config/schedule-state.json`）は別キーに分け、互いを上書きしない
 - GLB に入らない演出（ポストプロセス、環境光、背景）は `mood` として extras に入れ、ビューア / Unity 側で反映する
 - マテリアルの extras の `role`（`toonable` / `glow`）は Unity 側のシェーダー差し替え用。名前を変えない
 - 秘密情報（`GEMINI_API_KEY`、`CF_AIG_TOKEN`、`GENERATE_TOKEN`）は `wrangler secret` / `.dev.vars` だけで扱い、コミットしない
@@ -31,7 +33,7 @@
 
 1. 本物の Gemini（AI Gateway 経由）で生成を確認し、`SYSTEM_PROMPT` を調整する
 2. LLM 失敗時のフォールバックを、モックから Workers AI のモデルに変える
-3. Cron Trigger による定時生成（1日1〜2回）＋生成の ON/OFF トグル（アプリ未起動時は止める。KV などにフラグ）
+3. ~~Cron Trigger による定時生成＋ON/OFF トグル~~ → 済（`src/schedule.ts`、R2 の `config/settings.json`。Unity から `POST /api/settings {"enabled":…}` で切り替える部分は未実装）
 4. 生成を Workflows でジョブ化し、`/api/generate` はジョブIDを返すだけにする
 5. Unity 側：glTFast で `latest.json` → GLB をロード、`mood` を URP Volume に反映
 6. GLB の軽量化（インデックス化・量子化・Meshopt）

@@ -21,9 +21,12 @@
     // AI Gateway を使う場合に設定（空なら Gemini API を直接呼ぶ）
     "CF_ACCOUNT_ID": "",
     "AI_GATEWAY_ID": "",
-    // https://ai.google.dev/gemini-api/docs/models で使うモデルを選んで書き換える
-    "GEMINI_MODEL": "gemini-3.7-flash"
+    // 既定のモデル。選べるのは src/llm.ts の GEMINI_MODELS（gemini-4-hydrogen / gemini-4-neon）
+    "GEMINI_MODEL": "gemini-4-hydrogen"
   },
+
+  // 定時生成：毎分起動し、R2 の config/settings.json（ON/OFF と間隔）を見て実行するか決める
+  "triggers": { "crons": ["* * * * *"] },
 
   // 秘密情報は vars に書かず、`wrangler secret put` か .dev.vars で渡す：
   //   GEMINI_API_KEY  … AI Studio の API キー（未設定ならモック生成のみ）

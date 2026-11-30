@@ -1,0 +1,21 @@
+# 依存・ビルド成果物
+node_modules/
+out/
+dist/
+
+# Wrangler のローカル状態・ログ
+.wrangler/
+
+# 秘密情報（.dev.vars.example だけはコミットする）
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+
+# OS / エディタ
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

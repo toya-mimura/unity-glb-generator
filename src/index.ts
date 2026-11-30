@@ -3,12 +3,27 @@
 //   POST /api/generate     プロンプト（＋参照画像）→ 設計JSON → GLB → R2 に保存
 //   GET  /api/scenes       生成履歴（新しい順）
 //   GET  /api/health       設定状況の確認
+//   GET  /api/settings     定時生成の設定と次回予定
+//   POST /api/settings     定時生成の設定を保存（一部だけでも可。例：{"enabled": false}）
 //   GET  /scenes/latest.json, /scenes/<id>.glb, /scenes/<id>.json   R2 から配信（Unity もここを読む）
 //   それ以外               public/ の確認用ビューア
+//   scheduled（Cron 毎分） config/settings.json が ON で、間隔が経っていれば1件生成
 
 import { buildGlb } from "./glb";
-import { designWithGemini, type LlmInput } from "./llm";
+import { designWithGemini, GEMINI_MODELS, resolveModel, type LlmInput } from "./llm";
 import { mockScene } from "./mock";
+import {
+  DEFAULT_SETTINGS,
+  INTERVAL_LIMITS,
+  isDue,
+  mergeSettings,
+  nextRunAt,
+  parseSettings,
+  SETTINGS_KEY,
+  STATE_KEY,
+  type ScheduleSettings,
+  type ScheduleState,
+} from "./schedule";
 import { normalizeScene, type SceneSpec } from "./schema";
 
 export interface Env {
@@ -28,6 +43,8 @@ interface SceneMeta {
   prompt: string;
   hasImage: boolean;
   source: "gemini" | "mock" | "mock-fallback" | "spec";
+  /** manual = ビューア / API から、schedule = Cron の定時生成 */
+  trigger?: "manual" | "schedule";
   model?: string;
   via?: string;
   error?: string;
@@ -80,6 +97,8 @@ interface GenerateRequest {
   image?: LlmInput["image"];
   /** true なら LLM を呼ばずモック生成 */
   mock: boolean;
+  /** 使う Gemini モデル（GEMINI_MODELS のどれか。それ以外は既定） */
+  model?: string;
   /** 設計JSONを直接渡してGLB化だけ試す（LLMを使わない） */
   spec?: unknown;
 }
@@ -98,14 +117,54 @@ async function parseGenerateRequest(req: Request): Promise<GenerateRequest> {
       if (!/^image\/(png|jpeg|webp)$/.test(f.type)) throw new Error("image must be png, jpeg or webp");
       image = { mimeType: f.type, base64: toBase64(await f.arrayBuffer()) };
     }
-    return { prompt, image, mock };
+    const model = form.get("model");
+    return { prompt, image, mock, model: typeof model === "string" ? model : undefined };
   }
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   return {
     prompt: typeof body.prompt === "string" ? body.prompt : "",
     mock: body.mock === true,
+    model: typeof body.model === "string" ? body.model : undefined,
     spec: body.spec,
   };
+}
+
+async function readJson<T>(env: Env, key: string): Promise<T | undefined> {
+  const obj = await env.SCENES.get(key);
+  if (!obj) return undefined;
+  try {
+    return (await obj.json()) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+function putJson(env: Env, key: string, data: unknown): Promise<R2Object> {
+  return env.SCENES.put(key, JSON.stringify(data, null, 2), { httpMetadata: { contentType: "application/json" } });
+}
+
+async function readSettings(env: Env): Promise<ScheduleSettings> {
+  const raw = await readJson<unknown>(env, SETTINGS_KEY);
+  // 保存前は wrangler.jsonc の GEMINI_MODEL を既定モデルにする
+  return raw === undefined ? { ...DEFAULT_SETTINGS, model: resolveModel(env) } : parseSettings(raw);
+}
+
+async function readState(env: Env): Promise<ScheduleState> {
+  return (await readJson<ScheduleState>(env, STATE_KEY)) ?? {};
+}
+
+function settingsResponse(settings: ScheduleSettings, state: ScheduleState, status = 200): Response {
+  const next = nextRunAt(settings, state, Date.now());
+  return json(
+    {
+      settings,
+      state,
+      nextRunAt: next === null ? null : new Date(next).toISOString(),
+      models: GEMINI_MODELS,
+      limits: INTERVAL_LIMITS,
+    },
+    status,
+  );
 }
 
 async function readHistory(env: Env): Promise<SceneMeta[]> {
@@ -118,6 +177,8 @@ async function readHistory(env: Env): Promise<SceneMeta[]> {
   }
 }
 
+class BadRequest extends Error {}
+
 async function handleGenerate(req: Request, env: Env): Promise<Response> {
   if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
 
@@ -127,6 +188,20 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
   } catch (e) {
     return json({ error: (e as Error).message }, 400);
   }
+  try {
+    return json(await generateScene(env, input, "manual"), 201);
+  } catch (e) {
+    if (e instanceof BadRequest) return json({ error: e.message }, 400);
+    throw e;
+  }
+}
+
+/** 設計JSON → GLB → R2 保存までの本体。手動生成と Cron の両方から使う */
+async function generateScene(
+  env: Env,
+  input: GenerateRequest,
+  trigger: NonNullable<SceneMeta["trigger"]>,
+): Promise<SceneMeta & { spec: SceneSpec }> {
   const prompt = input.prompt.slice(0, 1000);
 
   // 1) 設計JSONを用意する
@@ -141,14 +216,14 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
       spec = normalizeScene(input.spec);
       source = "spec";
     } catch (e) {
-      return json({ error: `invalid spec: ${(e as Error).message}` }, 400);
+      throw new BadRequest(`invalid spec: ${(e as Error).message}`);
     }
   } else if (input.mock || !env.GEMINI_API_KEY) {
     spec = mockScene(prompt);
     source = "mock";
   } else {
     try {
-      const r = await designWithGemini(env, { prompt, image: input.image });
+      const r = await designWithGemini(env, { prompt, image: input.image, model: input.model });
       spec = r.spec;
       model = r.model;
       via = r.via;
@@ -156,6 +231,7 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
     } catch (e) {
       // PoC では止めずにモックで続行し、理由を記録する（後で Workers AI フォールバックに差し替える）
       error = (e as Error).message;
+      model = resolveModel(env, input.model);
       console.error("LLM failed, falling back to mock:", error);
       spec = mockScene(prompt);
       source = "mock-fallback";
@@ -173,6 +249,7 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
     prompt,
     hasImage: !!input.image,
     source,
+    trigger,
     model,
     via,
     error,
@@ -194,7 +271,42 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
     env.SCENES.put(LATEST_KEY, JSON.stringify(meta, null, 2), { httpMetadata: { contentType: "application/json" } }),
   ]);
 
-  return json({ ...meta, spec }, 201);
+  return { ...meta, spec };
+}
+
+async function handleSettings(req: Request, env: Env): Promise<Response> {
+  if (req.method === "GET") return settingsResponse(await readSettings(env), await readState(env));
+  if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
+  const patch = await req.json().catch(() => undefined);
+  if (!patch || typeof patch !== "object") return json({ error: "body must be a JSON object" }, 400);
+  const settings = { ...mergeSettings(await readSettings(env), patch), updatedAt: new Date().toISOString() };
+  await putJson(env, SETTINGS_KEY, settings);
+  return settingsResponse(settings, await readState(env));
+}
+
+/** Cron（毎分）から呼ばれる。OFF または間隔未到達なら R2 を1回読むだけで終わる */
+async function runSchedule(env: Env, now: number): Promise<void> {
+  const settings = await readSettings(env);
+  if (!settings.enabled) return;
+  const state = await readState(env);
+  if (!isDue(settings, state, now)) return;
+
+  // 先に実行時刻を書いておく：生成が長引いたり失敗したりしても、毎分やり直して課金が膨らまないように
+  const runAt = new Date(now).toISOString();
+  await putJson(env, STATE_KEY, { ...state, lastRunAt: runAt, lastError: undefined } satisfies ScheduleState);
+  try {
+    const meta = await generateScene(
+      env,
+      { prompt: settings.prompt, mock: settings.mock, model: settings.model },
+      "schedule",
+    );
+    await putJson(env, STATE_KEY, { lastRunAt: runAt, lastSceneId: meta.id, lastError: meta.error } satisfies ScheduleState);
+    console.log(`scheduled generation: ${meta.id} (${meta.source})`);
+  } catch (e) {
+    const lastError = (e as Error).message;
+    console.error("scheduled generation failed:", lastError);
+    await putJson(env, STATE_KEY, { lastRunAt: runAt, lastSceneId: state.lastSceneId, lastError } satisfies ScheduleState);
+  }
 }
 
 async function serveScene(path: string, env: Env): Promise<Response> {
@@ -218,11 +330,15 @@ export default {
     try {
       if (url.pathname === "/api/generate" && req.method === "POST") return await handleGenerate(req, env);
       if (url.pathname === "/api/scenes" && req.method === "GET") return json(await readHistory(env));
+      if (url.pathname === "/api/settings" && (req.method === "GET" || req.method === "POST")) {
+        return await handleSettings(req, env);
+      }
       if (url.pathname === "/api/health") {
         return json({
           ok: true,
           llm: env.GEMINI_API_KEY ? "gemini" : "mock-only",
-          model: env.GEMINI_MODEL,
+          model: resolveModel(env),
+          models: GEMINI_MODELS,
           gateway: env.CF_ACCOUNT_ID && env.AI_GATEWAY_ID ? "ai-gateway" : "direct",
           auth: env.GENERATE_TOKEN ? "token-required" : "open",
         });
@@ -234,5 +350,9 @@ export default {
       return json({ error: (e as Error).message }, 500);
     }
     return env.ASSETS.fetch(req);
+  },
+
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(runSchedule(env, controller.scheduledTime));
   },
 } satisfies ExportedHandler<Env>;

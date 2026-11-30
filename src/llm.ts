@@ -14,6 +14,23 @@ export interface LlmEnv {
 export interface LlmInput {
   prompt: string;
   image?: { mimeType: string; base64: string };
+  /** 使うモデル。GEMINI_MODELS 以外は無視して既定に戻す */
+  model?: string;
+}
+
+/** ビューア / 定時生成で選べるモデル。増やすときはここに足す（先頭が既定） */
+export const GEMINI_MODELS = ["gemini-4-hydrogen", "gemini-4-neon"] as const;
+export type GeminiModel = (typeof GEMINI_MODELS)[number];
+
+export function isGeminiModel(v: unknown): v is GeminiModel {
+  return typeof v === "string" && (GEMINI_MODELS as readonly string[]).includes(v);
+}
+
+/** リクエスト指定 → env.GEMINI_MODEL → GEMINI_MODELS[0] の順で決める */
+export function resolveModel(env: LlmEnv, requested?: string): GeminiModel {
+  if (isGeminiModel(requested)) return requested;
+  if (isGeminiModel(env.GEMINI_MODEL)) return env.GEMINI_MODEL;
+  return GEMINI_MODELS[0];
 }
 
 export const SYSTEM_PROMPT = `You are a set designer for a tiny glasses-free 3D display (Sony ELF-MN1, portrait 6-inch).
@@ -48,7 +65,7 @@ function endpoint(env: LlmEnv, model: string): string {
 
 export async function designWithGemini(env: LlmEnv, input: LlmInput): Promise<{ spec: SceneSpec; model: string; via: string }> {
   if (!env.GEMINI_API_KEY) throw new Error("GEMINI_API_KEY is not set");
-  const model = env.GEMINI_MODEL || "gemini-3.7-flash";
+  const model = resolveModel(env, input.model);
 
   const parts: unknown[] = [{ text: input.prompt || "A cozy floating village at dusk." }];
   if (input.image) parts.push({ inline_data: { mime_type: input.image.mimeType, data: input.image.base64 } });
