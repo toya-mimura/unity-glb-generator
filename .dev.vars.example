@@ -1,0 +1,4 @@
+# ローカル開発用。このファイルを .dev.vars にコピーして値を入れる（.dev.vars は git に入れない）
+GEMINI_API_KEY=
+CF_AIG_TOKEN=
+GENERATE_TOKEN=

@@ -1,10 +1,10 @@
-// 定時生成の設定と「今回走らせるか」の判定。R2 への読み書きは index.ts 側で行い、ここは純粋な関数だけ置く。
+// 定時生成の設定と「今回走らせるか」の判定。R2 への読み書きは index.ts / workflow.ts 側で行い、ここは純粋な関数だけ置く。
 //
 //   config/settings.json        … ビューア / Unity が書き換える設定（ON/OFF・間隔・モデル・プロンプト）
-//   config/schedule-state.json  … Cron が書き換える実行状態（前回実行時刻など）
+//   config/schedule-state.json  … Cron と Workflow が書き換える実行状態（前回実行時刻・ジョブなど）
 // 2つに分けているのは、設定の保存と Cron の実行が同時に起きても互いの値を上書きしないため。
 
-import { GEMINI_MODELS, isGeminiModel, isKeyTier, KEY_TIERS, type GeminiModel, type KeyTier } from "./llm";
+import { GEMINI_MODELS, isGeminiModel, isKeyTier, KEY_TIERS, type GeminiModel, type KeyTier } from "./gemini";
 
 export const SETTINGS_KEY = "config/settings.json";
 export const STATE_KEY = "config/schedule-state.json";
@@ -29,9 +29,15 @@ export interface ScheduleSettings {
 
 export interface ScheduleState {
   lastRunAt?: string;
+  /** 前回作ったジョブ（Workflow インスタンス）の ID。終わるまで次の定時生成は始めない */
+  lastJobId?: string;
+  /** 前回のジョブが作ったシーン（ジョブの終了時に Workflow が書く） */
   lastSceneId?: string;
   lastError?: string;
 }
+
+/** Workflow インスタンスの状態のうち「まだ終わっていない」もの */
+export const ACTIVE_JOB_STATUSES = ["queued", "running", "waiting", "waitingForPause", "paused"] as const;
 
 /**
  * 間隔の上下限。分は 5〜1440（24時間）、時間は 1〜168（1週間）。

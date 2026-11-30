@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Scene harness — ELF-MN1 Diorama PoC</title>
+<script type="importmap">
+{ "imports": {
+  "three": "/vendor/three/build/three.module.js",
+  "three/addons/": "/vendor/three/examples/jsm/"
+} }
+</script>
+<style>
+  body { margin: 0; background: #12141c; color: #e8eaf2; font: 13px/1.5 system-ui, "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  main { display: grid; grid-template-columns: 1fr 380px; gap: 16px; padding: 16px; }
+  textarea { width: 100%; height: 70vh; background: #0c0e14; color: #d7dbea; border: 1px solid #2c3142; border-radius: 8px; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; padding: 10px; box-sizing: border-box; }
+  button { background: #8fa8ff; color: #0d1020; border: 0; border-radius: 6px; padding: 8px 12px; font-weight: 600; cursor: pointer; margin-right: 6px; }
+  img { width: 100%; border-radius: 10px; border: 1px solid #2c3142; background: #000; aspect-ratio: 9/16; object-fit: cover; }
+  pre { white-space: pre-wrap; font-size: 11px; color: #9aa1b5; }
+  a { color: #8fa8ff; }
+</style>
+</head>
+<body>
+<main>
+  <div>
+    <p>生成モジュール（<code>export default function build(ctx)</code>）を貼って「実行」。Browser Run の中でも同じ処理が動きます。</p>
+    <textarea id="code" spellcheck="false"></textarea>
+    <p><button id="run">実行</button><button id="example">お手本を読み込む</button></p>
+  </div>
+  <div>
+    <img id="thumb" alt="" />
+    <p id="dl"></p>
+    <pre id="out">（未実行）</pre>
+  </div>
+</main>
+<script type="module">
+  import { runScene } from "./harness.js";
+  const $ = (id) => document.getElementById(id);
+  const nativeFetch = window.fetch.bind(window); // 実行後は生成コード用に fetch が封じられるので、先に確保
+  $("example").onclick = async () => { $("code").value = await (await nativeFetch("./example-scene.js")).text(); };
+  $("run").onclick = async () => {
+    $("out").textContent = "実行中…";
+    const t0 = performance.now();
+    const r = await runScene($("code").value);
+    const ms = Math.round(performance.now() - t0);
+    if (!r.ok) { $("out").textContent = `失敗（${r.phase}）\n${r.error}`; return; }
+    $("thumb").src = r.thumbnail ? `data:image/png;base64,${r.thumbnail}` : "";
+    const bin = Uint8Array.from(atob(r.glb), (c) => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bin], { type: "model/gltf-binary" }));
+    $("dl").innerHTML = `<a href="${url}" download="scene.glb">GLB をダウンロード</a>`;
+    $("out").textContent = JSON.stringify({ ms, title: r.title, stats: r.stats, mood: r.mood, warnings: r.warnings }, null, 2);
+  };
+</script>
+<script type="module" src="./harness.js"></script>
+</body>
+</html>

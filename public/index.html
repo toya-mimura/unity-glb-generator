@@ -54,8 +54,8 @@
 </style>
 <script type="importmap">
 { "imports": {
-  "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+  "three": "/vendor/three/build/three.module.js",
+  "three/addons/": "/vendor/three/examples/jsm/"
 } }
 </script>
 </head>
@@ -73,13 +73,18 @@
     <label for="keyTier">APIキー</label>
     <select id="keyTier"></select>
     <label for="prompt">プロンプト</label>
-    <textarea id="prompt" placeholder="例：夕暮れの浮島に小さな灯台と港町。屋根はミントグリーン。"></textarea>
+    <textarea id="prompt" placeholder="例：真夜中の古書店の一角。積まれた本の塔と、窓辺で眠る猫。"></textarea>
     <label for="image">参照画像（任意・4MBまで）</label>
     <input id="image" type="file" accept="image/png,image/jpeg,image/webp" />
     <label for="token">合言葉（GENERATE_TOKEN を設定した場合）</label>
     <input id="token" type="password" autocomplete="off" />
     <div class="row">
-      <label style="margin:0;display:flex;gap:6px;align-items:center;color:var(--text)"><input id="mock" type="checkbox" /> モック（LLMを使わない）</label>
+      <label for="mode" style="margin:0">方式</label>
+      <select id="mode" style="flex:1;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px">
+        <option value="code" selected>コード生成（毎回フルスクラッチ・推奨）</option>
+        <option value="json">パーツ方式（軽量・速い）</option>
+        <option value="mock">モック（LLMを使わない）</option>
+      </select>
     </div>
     <div class="row">
       <button id="generate">生成する</button>
@@ -106,7 +111,7 @@
     <label for="schedKeyTier">APIキー</label>
     <select id="schedKeyTier"></select>
     <label for="schedTextarea">プロンプト（空なら毎回おまかせ）</label>
-    <textarea id="schedTextarea" placeholder="例：季節ごとに変わる浮島の町"></textarea>
+    <textarea id="schedTextarea" placeholder="例：その日の季節に合った小さな情景"></textarea>
     <div class="row">
       <label style="margin:0;display:flex;gap:6px;align-items:center;color:var(--text)"><input id="schedMock" type="checkbox" /> モック（LLMを使わない）</label>
     </div>
@@ -149,6 +154,7 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -177,13 +183,19 @@ controls.autoRotateSpeed = 1.2;
 
 const hemi = new THREE.HemisphereLight("#b9c8ff", "#2a2233", 1.2);
 scene.add(hemi);
+// コード生成方式の GLB には太陽が入っていないので、mood から作る（パーツ方式の GLB は自前の太陽を持つ）
+const sun = new THREE.DirectionalLight("#fff1d6", 2.6);
+scene.add(sun);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.5;
 
 const boundsBox = new THREE.Box3Helper(new THREE.Box3(new THREE.Vector3(-0.5, 0, -0.5), new THREE.Vector3(0.5, 1.8, 0.5)), 0x5a6488);
 scene.add(boundsBox);
 
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
-const bloomPass = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.35, 0.4, 0.85);
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.3, 0.4, 1.4);
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
 
@@ -205,7 +217,11 @@ function applyMood(mood) {
   if (!mood) return;
   scene.background = new THREE.Color(mood.background);
   hemi.color = new THREE.Color(mood.ambientColor);
-  bloomPass.strength = $("bloom").checked ? 0.15 + mood.bloom * 1.2 : 0;
+  sun.color = new THREE.Color(mood.sunColor);
+  sun.intensity = mood.sunIntensity;
+  const az = (mood.sunAzimuth * Math.PI) / 180, el = (mood.sunElevation * Math.PI) / 180;
+  sun.position.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).multiplyScalar(5);
+  bloomPass.strength = $("bloom").checked ? 0.15 + mood.bloom * 0.6 : 0;
 }
 
 async function loadScene(meta) {
@@ -217,6 +233,9 @@ async function loadScene(meta) {
   current = gltf.scene;
   scene.add(current);
   const mood = current.userData?.mood ?? current.getObjectByName("DioramaRoot")?.userData?.mood;
+  let hasSun = false;
+  current.traverse((o) => { if (o.isDirectionalLight) hasSun = true; });
+  sun.visible = !hasSun;
   applyMood(mood);
   renderInfo(meta, mood);
   document.querySelectorAll("#history li").forEach((li) => li.classList.toggle("active", li.dataset.id === meta.id));
@@ -227,17 +246,21 @@ function renderInfo(meta, mood) {
   const rows = [
     ["タイトル", meta.title],
     ["プロンプト", meta.prompt || "（なし）"],
-    ["生成元", `${meta.source}${meta.model ? " / " + meta.model : ""}${meta.keyTier ? " / " + (meta.keyTier === "free" ? "無料キー" : "有料キー") : ""}${meta.via ? " / " + meta.via : ""}${meta.hasImage ? " / 画像あり" : ""}${meta.trigger === "schedule" ? " / 定時" : ""}`],
-    ["統計", meta.stats ? `${meta.stats.objects} objects · ${meta.stats.triangles} tris · ${meta.stats.materials} mats · ${meta.stats.lights} lights` : ""],
+    ["方式", MODE_LABEL[meta.mode] ?? meta.mode ?? ""],
+    ["生成元", `${meta.source}${meta.model ? " / " + meta.model : ""}${meta.keyTier ? " / " + (meta.keyTier === "free" ? "無料キー" : "有料キー") : ""}${meta.via ? " / " + meta.via : ""}${meta.hasImage ? " / 画像あり" : ""}${meta.trigger === "schedule" ? " / 定時" : ""}${meta.attempts && meta.mode === "code" ? ` / ${meta.attempts}回目で成功` : ""}${meta.published === false ? " / 最新には出していない" : ""}`],
+    ["統計", meta.stats ? `${meta.stats.triangles} tris · ${meta.stats.materials} mats · ${meta.stats.textures ?? 0} tex · ${meta.stats.lights} lights${meta.stats.bytes ? ` · ${(meta.stats.bytes / 1048576).toFixed(2)} MB` : ""}` : ""],
     ["作成", new Date(meta.createdAt).toLocaleString()],
     ["GLB", `<a href="${meta.glb}" style="color:var(--accent)">${meta.glb}</a>`],
     ["JSON", `<a href="${meta.json}" style="color:var(--accent)">${meta.json}</a>`],
   ];
+  if (meta.code) rows.push(["コード", `<a href="${meta.code}" target="_blank" style="color:var(--accent)">${meta.code}</a>`]);
+  if (meta.thumbnail) rows.push(["サムネ", `<img src="${meta.thumbnail}" alt="" style="width:96px;border-radius:6px;border:1px solid var(--line)" />`]);
+  if (meta.warnings?.length) rows.push(["補正", meta.warnings.join(" / ")]);
   if (mood) {
     rows.push(["太陽", `${sw(mood.sunColor)} az ${Math.round(mood.sunAzimuth)}° / el ${Math.round(mood.sunElevation)}°`]);
     rows.push(["環境光", sw(mood.ambientColor)], ["背景", sw(mood.background)], ["ブルーム", mood.bloom]);
   }
-  if (meta.error) rows.push(["LLMエラー", `<span style="color:var(--err)">${escapeHtml(meta.error)}</span>`]);
+  if (meta.error) rows.push(["失敗の記録", `<span style="color:var(--err)">${escapeHtml(meta.error)}</span>`]);
   $("info").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${typeof v === "string" && !v.startsWith("<") && !v.includes("swatch") ? escapeHtml(v) : v}</dd>`).join("");
 }
 
@@ -257,23 +280,47 @@ async function refreshHistory() {
   for (const m of list) {
     const li = document.createElement("li");
     li.dataset.id = m.id;
-    li.innerHTML = `<div class="t">${escapeHtml(m.title)}</div><div class="s">${escapeHtml(m.source)} · ${new Date(m.createdAt).toLocaleString()}</div>`;
+    li.innerHTML = `<div style="display:flex;gap:8px;align-items:center">${m.thumbnail ? `<img src="${m.thumbnail}" alt="" style="width:36px;height:64px;object-fit:cover;border-radius:4px" />` : ""}<div><div class="t">${escapeHtml(m.title)}</div><div class="s">${escapeHtml(MODE_LABEL[m.mode] ?? m.source)} · ${new Date(m.createdAt).toLocaleString()}</div></div></div>`;
     li.onclick = () => loadScene(m).catch((e) => msg(e.message, "err"));
     $("history").append(li);
   }
   return list;
 }
 
+const MODE_LABEL = { code: "コード生成", json: "パーツ方式", mock: "モック" };
+const PHASE_LABEL = {
+  queued: "順番待ち", "writing-code": "AI がコードを書いています", running: "ブラウザで組み立て中",
+  repairing: "エラーを AI が修正中", fallback: "パーツ方式に切り替え中", saving: "保存中", done: "完了", failed: "失敗",
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitForJob(jobId) {
+  const t0 = Date.now();
+  for (;;) {
+    await sleep(3000);
+    const res = await fetch(`/api/jobs/${jobId}`, { cache: "no-store" });
+    const job = await res.json();
+    const p = job.progress ?? {};
+    const sec = Math.round((Date.now() - t0) / 1000);
+    msg(`${PHASE_LABEL[p.phase] ?? job.status}${p.attempt ? `（${p.attempt}回目）` : ""}… ${sec}秒`);
+    if (job.status === "complete" && job.output) return job.output;
+    if (job.status === "errored" || job.status === "terminated" || p.phase === "failed") {
+      throw new Error(`生成に失敗しました：${JSON.stringify(job.error ?? p.lastError ?? job.status)}`);
+    }
+  }
+}
+
 async function generate() {
   const btn = $("generate");
   btn.disabled = true;
   $("overlay").style.display = "grid";
-  msg("生成中…（LLM を使う場合は数十秒かかることがあります）");
+  const mode = $("mode").value;
+  msg(mode === "code" ? "受け付け中…（コード生成は1〜数分かかります）" : "生成中…");
   store.set("diorama-token", $("token").value);
   try {
     const form = new FormData();
     form.set("prompt", $("prompt").value);
-    form.set("mock", $("mock").checked ? "true" : "false");
+    form.set("mode", mode);
     form.set("model", $("model").value);
     form.set("keyTier", $("keyTier").value);
     store.set("diorama-model", $("model").value);
@@ -285,10 +332,11 @@ async function generate() {
     const res = await fetch("/api/generate", { method: "POST", body: form, headers });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || res.statusText);
+    const meta = res.status === 202 ? await waitForJob(data.jobId) : data;
     await refreshHistory();
-    await loadScene(data);
-    if (data.source === "mock-fallback") msg("LLM が失敗したためモックで生成しました（右のLLMエラー参照）", "warn");
-    else msg(`生成しました：${data.title}`, "ok");
+    await loadScene(meta);
+    if (meta.source.endsWith("fallback")) msg("コード生成がうまくいかず、予備の方式で作りました（右の「失敗の記録」参照）", "warn");
+    else msg(`生成しました：${meta.title}`, "ok");
   } catch (e) {
     msg(e.message, "err");
   } finally {
@@ -321,8 +369,7 @@ function fillKeyTiers(select, tiers = ["paid", "free"], keys = {}, value) {
 }
 
 fetch("/api/health").then((r) => r.json()).then((h) => {
-  $("health").textContent = `LLM: ${h.llm}${h.model ? " (" + h.model + ")" : ""} · ${h.gateway} · ${h.auth}`;
-  if (h.llm === "mock-only") $("mock").checked = true;
+  $("health").textContent = `LLM: ${h.llm}${h.model ? " (" + h.model + ")" : ""} · ${h.gateway} · ${h.auth}${h.llm === "mock-only" ? " · キー未設定のためコード生成はお手本を使用" : ""}`;
   fillModels($("model"), h.models ?? [h.model], store.get("diorama-model") || h.model);
   fillKeyTiers($("keyTier"), h.keyTiers, h.keys, store.get("diorama-key-tier") || "paid");
 }).catch(() => ($("health").textContent = "health check failed"));
@@ -349,6 +396,7 @@ function renderSchedule(data) {
   const rows = [
     ["次回", s.enabled ? t(data.nextRunAt) : "停止中"],
     ["前回", t(data.state.lastRunAt)],
+    ["前回のジョブ", data.state.lastJobId ?? "—"],
     ["前回の結果", data.state.lastSceneId ?? "—"],
     ["保存", t(s.updatedAt)],
   ];

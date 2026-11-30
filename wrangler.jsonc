@@ -12,7 +12,16 @@
     "run_worker_first": ["/api/*", "/scenes/*"]
   },
 
-  // 生成した GLB / JSON の置き場所
+  // LLM が書いたコードを実行する隔離ブラウザ（Browser Run）。
+  // ハーネスと three.js はネットワーク越しではなく、Worker が ASSETS から直接ブラウザに渡す（src/browser.ts）
+  "browser": { "binding": "BROWSER" },
+
+  // コード生成ジョブ（Gemini → Browser Run → R2）
+  "workflows": [
+    { "name": "elf-diorama-generate", "binding": "GENERATE", "class_name": "GenerateWorkflow" }
+  ],
+
+  // 生成した GLB / JSON / サムネ / コード、定時生成の設定とジョブの進み具合の置き場所
   "r2_buckets": [
     { "binding": "SCENES", "bucket_name": "elf-diorama-scenes" }
   ],
@@ -21,17 +30,18 @@
     // AI Gateway を使う場合に設定（空なら Gemini API を直接呼ぶ）
     "CF_ACCOUNT_ID": "",
     "AI_GATEWAY_ID": "",
-    // 既定のモデル。選べるのは src/llm.ts の GEMINI_MODELS（gemini-4-hydrogen / gemini-4-neon）
+    // 既定のモデル。選べるのは src/gemini.ts の GEMINI_MODELS（gemini-4-hydrogen / gemini-4-neon）
     "GEMINI_MODEL": "gemini-4-hydrogen"
   },
 
-  // 定時生成：毎分起動し、R2 の config/settings.json（ON/OFF と間隔）を見て実行するか決める
+  // 定時生成：毎分起動し、R2 の config/settings.json（ON/OFF と間隔）を見て、必要ならジョブを作る
   "triggers": { "crons": ["* * * * *"] },
 
-  // 秘密情報は vars に書かず、`wrangler secret put` か .dev.vars で渡す：
-  //   GEMINI_API_KEY  … AI Studio の API キー（未設定ならモック生成のみ）
-  //   CF_AIG_TOKEN    … AI Gateway を「認証あり」にした場合のトークン（任意）
-  //   GENERATE_TOKEN  … /api/generate を叩くための合言葉（任意だが本番は推奨）
+  // 秘密情報は vars に書かず、`wrangler secret put` / ダッシュボードの Secret / .dev.vars で渡す：
+  //   GEMINI_API_KEY       … 有料プランの API キー（既定）
+  //   GEMINI_API_KEY_FREE  … 無料枠の API キー（任意。画面で切り替え）
+  //   CF_AIG_TOKEN         … AI Gateway を「認証あり」にした場合のトークン（任意）
+  //   GENERATE_TOKEN       … /api/generate と /api/settings を叩くための合言葉（任意。本番は Access で保護）
 
   "observability": { "enabled": true }
 }

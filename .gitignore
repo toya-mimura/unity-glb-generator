@@ -2,6 +2,8 @@
 node_modules/
 out/
 dist/
+# npm run vendor が node_modules/three からコピーする
+public/vendor/
 
 # Wrangler のローカル状態・ログ
 .wrangler/
