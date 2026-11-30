@@ -40,11 +40,12 @@ export interface ScheduleState {
 export const ACTIVE_JOB_STATUSES = ["queued", "running", "waiting", "waitingForPause", "paused"] as const;
 
 /**
- * 間隔の上下限。分は 5〜1440（24時間）、時間は 1〜168（1週間）。
- * Gemini の生成は1件 100 秒前後かかるので、5 分未満だと前の生成と重なったり費用がかさんだりする
+ * 間隔の上下限。分は 10〜1440（24時間）、時間は 1〜168（1週間）。
+ * コード生成は1件 4 分前後（修正が入るとさらに）かかるので、余裕を見て最短 10 分にする。
+ * 前のジョブが終わっていなければその回は飛ばすので、重なることはない
  */
 export const INTERVAL_LIMITS: Record<IntervalUnit, { min: number; max: number }> = {
-  minutes: { min: 5, max: 1440 },
+  minutes: { min: 10, max: 1440 },
   hours: { min: 1, max: 168 },
 };
 
