@@ -65,7 +65,7 @@ export default function build(ctx) {
     brass: new THREE.MeshStandardMaterial({ name: "Brass", color: "#b8913f", roughness: 0.35, metalness: 0.8 }),
     shade: new THREE.MeshStandardMaterial({ name: "Lamp_Shade", color: "#3f6b55", roughness: 0.5, side: THREE.DoubleSide }),
     bulb: new THREE.MeshStandardMaterial({ name: "Bulb_Glow", color: "#fff1c4", emissive: "#ffc46b", emissiveIntensity: 3 }),
-    moon: new THREE.MeshStandardMaterial({ name: "Window_Moonlight", color: "#cfe0ff", emissive: "#9fb8ff", emissiveIntensity: 1.6 }),
+    moon: new THREE.MeshStandardMaterial({ name: "Window_Moonlight", color: "#cfe0ff", emissive: "#9fb8ff", emissiveIntensity: 0.7 }),
     frame: new THREE.MeshStandardMaterial({ name: "Window_Frame", color: "#1f2733", roughness: 0.6 }),
     cat: new THREE.MeshStandardMaterial({ name: "Cat_Fur", color: "#d9893f", roughness: 0.9 }),
     leaf: new THREE.MeshStandardMaterial({ name: "Leaves", color: "#4f8a55", roughness: 0.8, flatShading: true }),
