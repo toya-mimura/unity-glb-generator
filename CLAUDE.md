@@ -27,7 +27,11 @@
 - 定時生成の設定（`config/settings.json`）と実行状態（`config/schedule-state.json`）は別キーに分け、互いを上書きしない
 - GLB に入らない演出（ポストプロセス、環境光、背景）は `mood` として extras に入れ、ビューア / Unity 側で反映する
 - マテリアルの extras の `role`（`toonable` / `glow`）は Unity 側のシェーダー差し替え用。名前を変えない
-- 秘密情報（`GEMINI_API_KEY`、`CF_AIG_TOKEN`、`GENERATE_TOKEN`）は `wrangler secret` / `.dev.vars` だけで扱い、コミットしない
+- 秘密情報（`GEMINI_API_KEY`（有料）、`GEMINI_API_KEY_FREE`（無料枠）、`CF_AIG_TOKEN`、`GENERATE_TOKEN`）は `wrangler secret` / ダッシュボードの Secret / `.dev.vars` だけで扱い、コミットしない。
+  画面・R2・メタには `keyTier`（`paid` / `free`）という種類名だけを出し、キーの値は返さない
+- 本番は Cloudflare Access（Worker 単位）で保護。CLI から叩くときは `.dev.vars` の `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` を
+  `CF-Access-Client-Id` / `CF-Access-Client-Secret` ヘッダーに付ける。Windows で日本語プロンプトを送るときは `curl -d '日本語'` ではなく
+  UTF-8 のファイルを `--data-binary @file` で渡す（コマンドライン引数が CP932 になって文字化けする）
 
 ## 今後のタスク（優先順）
 

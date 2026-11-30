@@ -4,7 +4,10 @@
 import { BOUNDS, GEMINI_RESPONSE_SCHEMA, KINDS, normalizeScene, type SceneSpec } from "./schema";
 
 export interface LlmEnv {
+  /** 有料プランのキー（既定） */
   GEMINI_API_KEY?: string;
+  /** 無料枠のキー（任意） */
+  GEMINI_API_KEY_FREE?: string;
   GEMINI_MODEL?: string;
   CF_ACCOUNT_ID?: string;
   AI_GATEWAY_ID?: string;
@@ -16,6 +19,33 @@ export interface LlmInput {
   image?: { mimeType: string; base64: string };
   /** 使うモデル。GEMINI_MODELS 以外は無視して既定に戻す */
   model?: string;
+  /** どちらのキーで呼ぶか（paid = GEMINI_API_KEY、free = GEMINI_API_KEY_FREE） */
+  keyTier?: string;
+}
+
+/** キーの種類。値そのものは Secret にだけ置き、画面や R2 では種類名だけを扱う（先頭が既定） */
+export const KEY_TIERS = ["paid", "free"] as const;
+export type KeyTier = (typeof KEY_TIERS)[number];
+
+export function isKeyTier(v: unknown): v is KeyTier {
+  return typeof v === "string" && (KEY_TIERS as readonly string[]).includes(v);
+}
+
+export function resolveKeyTier(v: unknown): KeyTier {
+  return isKeyTier(v) ? v : KEY_TIERS[0];
+}
+
+function apiKeyFor(env: LlmEnv, tier: KeyTier): string | undefined {
+  return tier === "free" ? env.GEMINI_API_KEY_FREE : env.GEMINI_API_KEY;
+}
+
+/** どのキーが登録されているか（値は返さない） */
+export function availableKeys(env: LlmEnv): Record<KeyTier, boolean> {
+  return { paid: !!env.GEMINI_API_KEY, free: !!env.GEMINI_API_KEY_FREE };
+}
+
+export function hasAnyKey(env: LlmEnv): boolean {
+  return KEY_TIERS.some((t) => !!apiKeyFor(env, t));
 }
 
 /** ビューア / 定時生成で選べるモデル。増やすときはここに足す（先頭が既定） */
@@ -63,8 +93,13 @@ function endpoint(env: LlmEnv, model: string): string {
   return `https://generativelanguage.googleapis.com/${path}`;
 }
 
-export async function designWithGemini(env: LlmEnv, input: LlmInput): Promise<{ spec: SceneSpec; model: string; via: string }> {
-  if (!env.GEMINI_API_KEY) throw new Error("GEMINI_API_KEY is not set");
+export async function designWithGemini(
+  env: LlmEnv,
+  input: LlmInput,
+): Promise<{ spec: SceneSpec; model: string; via: string; keyTier: KeyTier }> {
+  const keyTier = resolveKeyTier(input.keyTier);
+  const apiKey = apiKeyFor(env, keyTier);
+  if (!apiKey) throw new Error(`${keyTier === "free" ? "GEMINI_API_KEY_FREE" : "GEMINI_API_KEY"} is not set`);
   const model = resolveModel(env, input.model);
 
   const parts: unknown[] = [{ text: input.prompt || "A cozy floating village at dusk." }];
@@ -72,7 +107,7 @@ export async function designWithGemini(env: LlmEnv, input: LlmInput): Promise<{ 
 
   const headers: Record<string, string> = {
     "content-type": "application/json",
-    "x-goog-api-key": env.GEMINI_API_KEY,
+    "x-goog-api-key": apiKey,
   };
   if (env.CF_AIG_TOKEN) headers["cf-aig-authorization"] = `Bearer ${env.CF_AIG_TOKEN}`;
 
@@ -110,5 +145,6 @@ export async function designWithGemini(env: LlmEnv, input: LlmInput): Promise<{ 
     spec: normalizeScene(raw),
     model,
     via: env.CF_ACCOUNT_ID && env.AI_GATEWAY_ID ? "ai-gateway" : "direct",
+    keyTier,
   };
 }

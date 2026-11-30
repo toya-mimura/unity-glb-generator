@@ -53,6 +53,12 @@ npm run dev        # http://localhost:8787 を開く → 「生成する」（�
    既定は `wrangler.jsonc` の `GEMINI_MODEL`、選べる一覧は `src/llm.ts` の `GEMINI_MODELS`
 3. `npm run dev` → モックのチェックを外して生成
 
+### 有料キーと無料キーの切り替え
+
+`GEMINI_API_KEY`（有料）と `GEMINI_API_KEY_FREE`（無料枠）を両方 Secret に登録しておくと、ビューアの「APIキー」欄
+（手動生成・定時生成それぞれ）で切り替えられます。API では `"keyTier": "paid" | "free"`。キーの値は画面にも R2 にも出ません。
+未登録のキーは選択肢に「（未登録）」と表示されます。
+
 ビューア右側の「生成元」が `gemini` になれば成功です。`mock-fallback` になった場合は、同じ欄に LLM のエラーが表示されます。
 
 ### AI Gateway 経由にする（推奨）

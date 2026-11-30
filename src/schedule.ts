@@ -4,7 +4,7 @@
 //   config/schedule-state.json  … Cron が書き換える実行状態（前回実行時刻など）
 // 2つに分けているのは、設定の保存と Cron の実行が同時に起きても互いの値を上書きしないため。
 
-import { GEMINI_MODELS, isGeminiModel, type GeminiModel } from "./llm";
+import { GEMINI_MODELS, isGeminiModel, isKeyTier, KEY_TIERS, type GeminiModel, type KeyTier } from "./llm";
 
 export const SETTINGS_KEY = "config/settings.json";
 export const STATE_KEY = "config/schedule-state.json";
@@ -18,6 +18,8 @@ export interface ScheduleSettings {
   intervalUnit: IntervalUnit;
   /** 定時生成に使うモデル */
   model: GeminiModel;
+  /** 定時生成に使うキー（paid / free） */
+  keyTier: KeyTier;
   /** 定時生成のプロンプト（空なら LLM 側の既定） */
   prompt: string;
   /** true なら LLM を呼ばずモックで生成（動作確認用） */
@@ -42,6 +44,7 @@ export const DEFAULT_SETTINGS: ScheduleSettings = {
   intervalValue: 12,
   intervalUnit: "hours",
   model: GEMINI_MODELS[0],
+  keyTier: KEY_TIERS[0],
   prompt: "",
   mock: false,
 };
@@ -64,6 +67,7 @@ export function mergeSettings(current: ScheduleSettings, patch: unknown): Schedu
   next.intervalValue = Math.min(lim.max, Math.max(lim.min, next.intervalValue));
 
   if (isGeminiModel(p.model)) next.model = p.model;
+  if (isKeyTier(p.keyTier)) next.keyTier = p.keyTier;
   if (typeof p.prompt === "string") next.prompt = p.prompt.slice(0, 1000);
   if (typeof p.mock === "boolean") next.mock = p.mock;
   return next;

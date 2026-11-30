@@ -70,6 +70,8 @@
     <h2>生成</h2>
     <label for="model">モデル</label>
     <select id="model"></select>
+    <label for="keyTier">APIキー</label>
+    <select id="keyTier"></select>
     <label for="prompt">プロンプト</label>
     <textarea id="prompt" placeholder="例：夕暮れの浮島に小さな灯台と港町。屋根はミントグリーン。"></textarea>
     <label for="image">参照画像（任意・4MBまで）</label>
@@ -101,6 +103,8 @@
     </div>
     <label for="schedModel">モデル</label>
     <select id="schedModel"></select>
+    <label for="schedKeyTier">APIキー</label>
+    <select id="schedKeyTier"></select>
     <label for="schedTextarea">プロンプト（空なら毎回おまかせ）</label>
     <textarea id="schedTextarea" placeholder="例：季節ごとに変わる浮島の町"></textarea>
     <div class="row">
@@ -223,7 +227,7 @@ function renderInfo(meta, mood) {
   const rows = [
     ["タイトル", meta.title],
     ["プロンプト", meta.prompt || "（なし）"],
-    ["生成元", `${meta.source}${meta.model ? " / " + meta.model : ""}${meta.via ? " / " + meta.via : ""}${meta.hasImage ? " / 画像あり" : ""}${meta.trigger === "schedule" ? " / 定時" : ""}`],
+    ["生成元", `${meta.source}${meta.model ? " / " + meta.model : ""}${meta.keyTier ? " / " + (meta.keyTier === "free" ? "無料キー" : "有料キー") : ""}${meta.via ? " / " + meta.via : ""}${meta.hasImage ? " / 画像あり" : ""}${meta.trigger === "schedule" ? " / 定時" : ""}`],
     ["統計", meta.stats ? `${meta.stats.objects} objects · ${meta.stats.triangles} tris · ${meta.stats.materials} mats · ${meta.stats.lights} lights` : ""],
     ["作成", new Date(meta.createdAt).toLocaleString()],
     ["GLB", `<a href="${meta.glb}" style="color:var(--accent)">${meta.glb}</a>`],
@@ -271,7 +275,9 @@ async function generate() {
     form.set("prompt", $("prompt").value);
     form.set("mock", $("mock").checked ? "true" : "false");
     form.set("model", $("model").value);
+    form.set("keyTier", $("keyTier").value);
     store.set("diorama-model", $("model").value);
+    store.set("diorama-key-tier", $("keyTier").value);
     const file = $("image").files[0];
     if (file) form.set("image", file);
     const headers = {};
@@ -306,10 +312,19 @@ function fillModels(select, models, value) {
   if (models.includes(value)) select.value = value;
 }
 
+const KEY_LABELS = { paid: "有料キー（GEMINI_API_KEY）", free: "無料キー（GEMINI_API_KEY_FREE）" };
+function fillKeyTiers(select, tiers = ["paid", "free"], keys = {}, value) {
+  select.innerHTML = tiers
+    .map((t) => `<option value="${t}"${keys[t] === false ? " disabled" : ""}>${KEY_LABELS[t] ?? t}${keys[t] === false ? "（未登録）" : ""}</option>`)
+    .join("");
+  if (tiers.includes(value) && keys[value] !== false) select.value = value;
+}
+
 fetch("/api/health").then((r) => r.json()).then((h) => {
   $("health").textContent = `LLM: ${h.llm}${h.model ? " (" + h.model + ")" : ""} · ${h.gateway} · ${h.auth}`;
   if (h.llm === "mock-only") $("mock").checked = true;
   fillModels($("model"), h.models ?? [h.model], store.get("diorama-model") || h.model);
+  fillKeyTiers($("keyTier"), h.keyTiers, h.keys, store.get("diorama-key-tier") || "paid");
 }).catch(() => ($("health").textContent = "health check failed"));
 
 // ---------- 定時生成 ----------
@@ -321,6 +336,7 @@ function schedMsg(text, kind = "") {
 function renderSchedule(data) {
   const s = data.settings;
   fillModels($("schedModel"), data.models, s.model);
+  fillKeyTiers($("schedKeyTier"), data.keyTiers, data.keys, s.keyTier);
   $("schedEnabled").checked = s.enabled;
   $("schedValue").value = s.intervalValue;
   $("schedUnit").value = s.intervalUnit;
@@ -368,6 +384,7 @@ $("schedSave").onclick = async () => {
       intervalValue: Number($("schedValue").value),
       intervalUnit: $("schedUnit").value,
       model: $("schedModel").value,
+      keyTier: $("schedKeyTier").value,
       prompt: $("schedTextarea").value,
       mock: $("schedMock").checked,
     };

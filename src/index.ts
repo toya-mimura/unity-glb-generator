@@ -10,7 +10,17 @@
 //   scheduled（Cron 毎分） config/settings.json が ON で、間隔が経っていれば1件生成
 
 import { buildGlb } from "./glb";
-import { designWithGemini, GEMINI_MODELS, resolveModel, type LlmInput } from "./llm";
+import {
+  availableKeys,
+  designWithGemini,
+  GEMINI_MODELS,
+  hasAnyKey,
+  KEY_TIERS,
+  resolveKeyTier,
+  resolveModel,
+  type KeyTier,
+  type LlmInput,
+} from "./llm";
 import { mockScene } from "./mock";
 import {
   DEFAULT_SETTINGS,
@@ -30,6 +40,7 @@ export interface Env {
   ASSETS: Fetcher;
   SCENES: R2Bucket;
   GEMINI_API_KEY?: string;
+  GEMINI_API_KEY_FREE?: string;
   GEMINI_MODEL?: string;
   CF_ACCOUNT_ID?: string;
   AI_GATEWAY_ID?: string;
@@ -46,6 +57,8 @@ interface SceneMeta {
   /** manual = ビューア / API から、schedule = Cron の定時生成 */
   trigger?: "manual" | "schedule";
   model?: string;
+  /** 使ったキーの種類（キーの値は保存しない） */
+  keyTier?: KeyTier;
   via?: string;
   error?: string;
   createdAt: string;
@@ -99,6 +112,8 @@ interface GenerateRequest {
   mock: boolean;
   /** 使う Gemini モデル（GEMINI_MODELS のどれか。それ以外は既定） */
   model?: string;
+  /** 使うキー（paid / free。それ以外は paid） */
+  keyTier?: string;
   /** 設計JSONを直接渡してGLB化だけ試す（LLMを使わない） */
   spec?: unknown;
 }
@@ -117,14 +132,15 @@ async function parseGenerateRequest(req: Request): Promise<GenerateRequest> {
       if (!/^image\/(png|jpeg|webp)$/.test(f.type)) throw new Error("image must be png, jpeg or webp");
       image = { mimeType: f.type, base64: toBase64(await f.arrayBuffer()) };
     }
-    const model = form.get("model");
-    return { prompt, image, mock, model: typeof model === "string" ? model : undefined };
+    const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+    return { prompt, image, mock, model: str(form.get("model")), keyTier: str(form.get("keyTier")) };
   }
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   return {
     prompt: typeof body.prompt === "string" ? body.prompt : "",
     mock: body.mock === true,
     model: typeof body.model === "string" ? body.model : undefined,
+    keyTier: typeof body.keyTier === "string" ? body.keyTier : undefined,
     spec: body.spec,
   };
 }
@@ -153,7 +169,7 @@ async function readState(env: Env): Promise<ScheduleState> {
   return (await readJson<ScheduleState>(env, STATE_KEY)) ?? {};
 }
 
-function settingsResponse(settings: ScheduleSettings, state: ScheduleState, status = 200): Response {
+function settingsResponse(env: Env, settings: ScheduleSettings, state: ScheduleState, status = 200): Response {
   const next = nextRunAt(settings, state, Date.now());
   return json(
     {
@@ -161,6 +177,8 @@ function settingsResponse(settings: ScheduleSettings, state: ScheduleState, stat
       state,
       nextRunAt: next === null ? null : new Date(next).toISOString(),
       models: GEMINI_MODELS,
+      keyTiers: KEY_TIERS,
+      keys: availableKeys(env),
       limits: INTERVAL_LIMITS,
     },
     status,
@@ -209,6 +227,7 @@ async function generateScene(
   let source: SceneMeta["source"];
   let model: string | undefined;
   let via: string | undefined;
+  let keyTier: KeyTier | undefined;
   let error: string | undefined;
 
   if (input.spec !== undefined) {
@@ -218,12 +237,14 @@ async function generateScene(
     } catch (e) {
       throw new BadRequest(`invalid spec: ${(e as Error).message}`);
     }
-  } else if (input.mock || !env.GEMINI_API_KEY) {
+  } else if (input.mock || !hasAnyKey(env)) {
     spec = mockScene(prompt);
     source = "mock";
   } else {
+    // 選んだ種類のキーが未登録なら designWithGemini がエラーにし、下の mock-fallback で理由が残る
+    keyTier = resolveKeyTier(input.keyTier);
     try {
-      const r = await designWithGemini(env, { prompt, image: input.image, model: input.model });
+      const r = await designWithGemini(env, { prompt, image: input.image, model: input.model, keyTier });
       spec = r.spec;
       model = r.model;
       via = r.via;
@@ -251,6 +272,7 @@ async function generateScene(
     source,
     trigger,
     model,
+    keyTier,
     via,
     error,
     createdAt: new Date().toISOString(),
@@ -275,13 +297,13 @@ async function generateScene(
 }
 
 async function handleSettings(req: Request, env: Env): Promise<Response> {
-  if (req.method === "GET") return settingsResponse(await readSettings(env), await readState(env));
+  if (req.method === "GET") return settingsResponse(env, await readSettings(env), await readState(env));
   if (!authorized(req, env)) return json({ error: "unauthorized" }, 401);
   const patch = await req.json().catch(() => undefined);
   if (!patch || typeof patch !== "object") return json({ error: "body must be a JSON object" }, 400);
   const settings = { ...mergeSettings(await readSettings(env), patch), updatedAt: new Date().toISOString() };
   await putJson(env, SETTINGS_KEY, settings);
-  return settingsResponse(settings, await readState(env));
+  return settingsResponse(env, settings, await readState(env));
 }
 
 /** Cron（毎分）から呼ばれる。OFF または間隔未到達なら R2 を1回読むだけで終わる */
@@ -297,7 +319,7 @@ async function runSchedule(env: Env, now: number): Promise<void> {
   try {
     const meta = await generateScene(
       env,
-      { prompt: settings.prompt, mock: settings.mock, model: settings.model },
+      { prompt: settings.prompt, mock: settings.mock, model: settings.model, keyTier: settings.keyTier },
       "schedule",
     );
     await putJson(env, STATE_KEY, { lastRunAt: runAt, lastSceneId: meta.id, lastError: meta.error } satisfies ScheduleState);
@@ -336,9 +358,11 @@ export default {
       if (url.pathname === "/api/health") {
         return json({
           ok: true,
-          llm: env.GEMINI_API_KEY ? "gemini" : "mock-only",
+          llm: hasAnyKey(env) ? "gemini" : "mock-only",
           model: resolveModel(env),
           models: GEMINI_MODELS,
+          keyTiers: KEY_TIERS,
+          keys: availableKeys(env),
           gateway: env.CF_ACCOUNT_ID && env.AI_GATEWAY_ID ? "ai-gateway" : "direct",
           auth: env.GENERATE_TOKEN ? "token-required" : "open",
         });
