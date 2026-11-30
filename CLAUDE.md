@@ -47,6 +47,8 @@
 - GLB に入らない演出（太陽・環境光・ブルーム・背景）は `mood` として extras に入れ、ビューア / Unity 側で反映する
 - パーツ方式のマテリアルの extras の `role`（`toonable` / `glow`）は Unity 側のシェーダー差し替え用。名前を変えない
 - Gemini のモデルは `src/gemini.ts` の `GEMINI_MODELS` だけを許可する（それ以外の指定は既定に戻す）
+- Gemini は必ずストリーミング（`streamGenerateContent?alt=sse`）＋`thinkingConfig.includeThoughts` で呼ぶ。返事が約2分途切れると 524 で切られる
+  （コード生成は 2〜5 分かかる）。思考パート（`thought: true`）は本文に入れない
 - 定時生成の設定（`config/settings.json`）と実行状態（`config/schedule-state.json`）は別キーに分け、互いを上書きしない。
   前のジョブ（`lastJobId`）が終わっていなければ、次の定時生成は始めない
 - 秘密情報（`GEMINI_API_KEY`（有料）、`GEMINI_API_KEY_FREE`（無料枠）、`CF_AIG_TOKEN`、`GENERATE_TOKEN`）は `wrangler secret` / ダッシュボードの Secret / `.dev.vars` だけで扱い、コミットしない。

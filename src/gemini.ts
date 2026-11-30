@@ -92,8 +92,11 @@ export interface GeminiResult {
   finishReason?: string;
 }
 
+// ストリーミング（SSE）で受け取る。非ストリーミングの generateContent は、返事が全部できるまで何も返ってこず、
+// 約2分を超えると 524（タイムアウト）で切られる（コード生成は 2〜5 分かかる。特に gemini-4-neon は毎回超える）。
+// ストリーミングなら書いた端から少しずつ返ってくるので、途中で切られない
 function endpoint(env: GeminiEnv, model: string): string {
-  const path = `v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const path = `v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
   if (env.GEMINI_BASE_URL) return `${env.GEMINI_BASE_URL.replace(/\/$/, "")}/${path}`;
   if (env.CF_ACCOUNT_ID && env.AI_GATEWAY_ID) {
     return `https://gateway.ai.cloudflare.com/v1/${env.CF_ACCOUNT_ID}/${env.AI_GATEWAY_ID}/google-ai-studio/${path}`;
@@ -116,7 +119,11 @@ export async function callGemini(env: GeminiEnv, req: GeminiRequest): Promise<Ge
   };
   if (env.CF_AIG_TOKEN) headers["cf-aig-authorization"] = `Bearer ${env.CF_AIG_TOKEN}`;
 
-  const generationConfig: Record<string, unknown> = { temperature: req.temperature ?? 0.9 };
+  const generationConfig: Record<string, unknown> = {
+    temperature: req.temperature ?? 0.9,
+    // 考えている間も「思考の要約」を流してもらう。最初の1片が約2分出てこないと 524 で切られるため（本文には入れない）
+    thinkingConfig: { includeThoughts: true },
+  };
   if (req.maxOutputTokens) generationConfig.maxOutputTokens = req.maxOutputTokens;
   if (req.responseSchema) {
     generationConfig.responseMimeType = "application/json";
@@ -137,25 +144,73 @@ export async function callGemini(env: GeminiEnv, req: GeminiRequest): Promise<Ge
     throw new Error(`Gemini ${res.status}: ${body.slice(0, 500)}`);
   }
 
-  const data = (await res.json()) as {
-    candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] }; finishReason?: string }[];
-    usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
-  };
-  const cand = data.candidates?.[0];
-  // 思考（thought）パートは除き、本文だけをつなぐ
-  const text = cand?.content?.parts?.filter((p) => !p.thought).map((p) => p.text ?? "").join("") ?? "";
-  if (!text) throw new Error(`Gemini returned no text (finishReason: ${cand?.finishReason ?? "unknown"})`);
+  // SSE の各イベント（data: {...}）をつなぐ。思考（thought）パートは除き、本文だけを集める
+  let text = "";
+  let finishReason: string | undefined;
+  let usage: GeminiChunk["usageMetadata"];
+  for await (const chunk of readSse(res)) {
+    if (chunk.error) throw new Error(`Gemini stream error: ${JSON.stringify(chunk.error).slice(0, 500)}`);
+    const cand = chunk.candidates?.[0];
+    text += cand?.content?.parts?.filter((p) => !p.thought).map((p) => p.text ?? "").join("") ?? "";
+    if (cand?.finishReason) finishReason = cand.finishReason;
+    if (chunk.usageMetadata) usage = chunk.usageMetadata;
+  }
+  if (!text) throw new Error(`Gemini returned no text (finishReason: ${finishReason ?? "unknown"})`);
+  if (finishReason && finishReason !== "STOP") {
+    // MAX_TOKENS などで途中で止まった。コード生成なら壊れたコードになるので、理由を残して失敗にする
+    throw new Error(`Gemini stopped early (finishReason: ${finishReason}, ${text.length} chars)`);
+  }
 
   return {
     text,
     model,
     keyTier,
     via: env.CF_ACCOUNT_ID && env.AI_GATEWAY_ID ? "ai-gateway" : "direct",
-    finishReason: cand?.finishReason,
+    finishReason,
     usage: {
-      promptTokens: data.usageMetadata?.promptTokenCount,
-      outputTokens: data.usageMetadata?.candidatesTokenCount,
-      thoughtsTokens: data.usageMetadata?.thoughtsTokenCount,
+      promptTokens: usage?.promptTokenCount,
+      outputTokens: usage?.candidatesTokenCount,
+      thoughtsTokens: usage?.thoughtsTokenCount,
     },
   };
+}
+
+interface GeminiChunk {
+  candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] }; finishReason?: string }[];
+  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
+  error?: unknown;
+}
+
+/** Server-Sent Events を読み、data: 行の JSON を1つずつ返す */
+async function* readSse(res: Response): AsyncGenerator<GeminiChunk> {
+  if (!res.body) return;
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+  const parse = (event: string): GeminiChunk | undefined => {
+    const data = event
+      .split(/\r?\n/)
+      .filter((l) => l.startsWith("data:"))
+      .map((l) => l.slice(5).trimStart())
+      .join("\n");
+    if (!data || data === "[DONE]") return undefined;
+    try {
+      return JSON.parse(data) as GeminiChunk;
+    } catch {
+      return undefined;
+    }
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += value;
+    let m: RegExpExecArray | null;
+    while ((m = /\r?\n\r?\n/.exec(buf))) {
+      const event = buf.slice(0, m.index);
+      buf = buf.slice(m.index + m[0].length);
+      const chunk = parse(event);
+      if (chunk) yield chunk;
+    }
+  }
+  const last = parse(buf);
+  if (last) yield last;
 }
