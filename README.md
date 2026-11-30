@@ -87,7 +87,7 @@ npm run deploy
 Cron Trigger が毎分 Worker を起こし、R2 の `config/settings.json` を見て「ON かつ前回から間隔が経っていれば」1件生成します。
 OFF の間は R2 を1回読むだけで終わるので、LLM の費用はかかりません。
 
-- ビューアの「定時生成」欄で ON/OFF・間隔（1〜1440 分ごと / 1〜168 時間ごと）・モデル・プロンプトを設定して **Save**
+- ビューアの「定時生成」欄で ON/OFF・間隔（5〜1440 分ごと / 1〜168 時間ごと）・モデル・プロンプトを設定して **Save**
 - OFF → ON にすると、次の Cron（1分以内）ですぐ1件生成し、そこから間隔を数えます
 - 実行状態（前回時刻・結果・エラー）は `config/schedule-state.json`。生成物には `trigger: "schedule"` が付きます
 - ローカルで試す：`npx wrangler dev --test-scheduled` → `curl "http://localhost:8787/__scheduled?cron=*+*+*+*+*"`

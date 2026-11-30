@@ -33,9 +33,12 @@ export interface ScheduleState {
   lastError?: string;
 }
 
-/** 間隔の上下限。分は 1〜1440（24時間）、時間は 1〜168（1週間） */
+/**
+ * 間隔の上下限。分は 5〜1440（24時間）、時間は 1〜168（1週間）。
+ * Gemini の生成は1件 100 秒前後かかるので、5 分未満だと前の生成と重なったり費用がかさんだりする
+ */
 export const INTERVAL_LIMITS: Record<IntervalUnit, { min: number; max: number }> = {
-  minutes: { min: 1, max: 1440 },
+  minutes: { min: 5, max: 1440 },
   hours: { min: 1, max: 168 },
 };
 
