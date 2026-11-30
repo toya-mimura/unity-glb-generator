@@ -28,6 +28,7 @@
 - `src/inspect.ts` … Worker 側の GLB 検査
 - `src/storage.ts` … R2（シーン・履歴・最新・ジョブ進捗・参照画像）
 - `src/schedule.ts` … 定時生成の設定と判定（Cron は `index.ts` の `runSchedule` がジョブを作る）
+- `unity/ElfDiorama/` … Unity 側のスクリプト（Assets にコピーして使う）。API の JSON の形（`DioramaModels.cs`）は `src/storage.ts` の `SceneMeta` と mood に合わせる
 - パーツ方式：`src/llm.ts`（設計JSONのプロンプト）、`src/schema.ts`、`src/prefabs.ts`、`src/geometry.ts`、`src/glb.ts`、`src/mock.ts`
 
 ## 設計の約束
@@ -57,7 +58,7 @@
 ## 今後のタスク（優先順）
 
 1. 本物の Gemini と本番の Browser Run で生成を確認し、`src/codegen.ts` のプロンプトとお手本（`example-scene.js`）を調整する
-2. Unity 側：glTFast で `latest.json` → GLB をロード、`mood` から太陽・環境光・URP Volume を作る。起動/終了で `POST /api/settings {"enabled":…}`
+2. Unity 側：`unity/ElfDiorama`（glTFast で `latest.json` → GLB、`mood` → 太陽・環境光・URP Volume、起動/終了で定時生成 ON/OFF）を実機の Unity で動かして直す。履歴を選ぶ UI は未実装
 3. LLM 失敗時の予備を、パーツ方式から Workers AI のモデルに変えるか検討する
 4. GLB の軽量化（テクスチャの WebP/KTX2 化、Meshopt）
 5. 生成の失敗例を集めて、ハーネスの自動補正とプロンプトに反映する

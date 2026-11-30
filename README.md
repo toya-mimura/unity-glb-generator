@@ -165,7 +165,11 @@ curl https://<worker>/scenes/latest.json   # 最新のメタ情報（glb / thumb
 curl https://<worker>/api/scenes           # 履歴（新しい順、最大50件）
 ```
 
-## Unity 側（次のステップのメモ）
+## Unity 側
+
+読み込み用のスクリプトは [`unity/`](unity/README.md) にあります（`unity/ElfDiorama` を Unity プロジェクトの `Assets/` にコピー）。
+最新の GLB の読み込みと差し替え、`mood` の反映、定時生成の ON/OFF 連動ができます。以下はその前提です。
+
 
 - [glTFast](https://docs.unity3d.com/Packages/com.unity.cloud.gltfast@latest) で `latest.json` → `glb` の URL を読んで実行時にロードする
 - ルートノード `DioramaRoot` の extras に `mood`（太陽・環境光・ブルーム・背景）が入っている → URP の Directional Light・環境光・Volume に反映する
