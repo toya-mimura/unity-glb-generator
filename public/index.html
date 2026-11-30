@@ -181,7 +181,8 @@ controls.enableDamping = true;
 controls.autoRotate = true;
 controls.autoRotateSpeed = 1.2;
 
-const hemi = new THREE.HemisphereLight("#b9c8ff", "#2a2233", 1.2);
+// 環境光はサムネイル（Browser Run の harness.js）と同じ強さにそろえる
+const hemi = new THREE.HemisphereLight("#b9c8ff", "#2a2233", 0.8);
 scene.add(hemi);
 // コード生成方式の GLB には太陽が入っていないので、mood から作る（パーツ方式の GLB は自前の太陽を持つ）
 const sun = new THREE.DirectionalLight("#fff1d6", 2.6);
@@ -195,7 +196,8 @@ scene.add(boundsBox);
 
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
-const bloomPass = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.3, 0.4, 1.4);
+// ブルームは「灯りがほんのり滲む」程度に。強くすると提灯や窓が白く飛ぶ（実機の見え方は Unity の URP Volume で決める）
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.2, 0.25, 1.6);
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
 
@@ -221,7 +223,7 @@ function applyMood(mood) {
   sun.intensity = mood.sunIntensity;
   const az = (mood.sunAzimuth * Math.PI) / 180, el = (mood.sunElevation * Math.PI) / 180;
   sun.position.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).multiplyScalar(5);
-  bloomPass.strength = $("bloom").checked ? 0.15 + mood.bloom * 0.6 : 0;
+  bloomPass.strength = $("bloom").checked ? mood.bloom * 0.3 : 0;
 }
 
 async function loadScene(meta) {
