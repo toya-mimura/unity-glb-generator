@@ -52,7 +52,7 @@ export default function build(ctx) {
 
 - `ctx.addons`：`RoundedBoxGeometry` `mergeGeometries` `mergeVertices` `ImprovedNoise` `SimplexNoise`
 - `ctx.helpers`：`rng(seed)` `noise3(x,y,z)` `canvas(w,h)` `texture(canvas,{color,repeat})` `normalFromHeight(canvas,{strength,repeat})` `displace(geometry,{amount,frequency,seed})`
-- 制限：三角形 6万・テクスチャ 12枚（各 512px）まで。点光源などは 6 個まで
+- 制限：三角形 6万・テクスチャ 12枚（各 512px）まで（ハーネスで検査し、超えたら直させる）。ライトは 6 個までとプロンプトで指示している（検査はしていない）
 - ハーネス（`public/harness/harness.js`）がやること：縦長の箱 1×1×1.8 に自動で収める（縮めたぶん点光源の明るさも補正）、制限の検査、`bumpMap` を法線マップに変換、法線マップ用の接線の付与、GLB 書き出し、サムネ撮影
 - プロンプトは `src/codegen.ts`、お手本は `public/harness/example-scene.js`（「真夜中の古書店」。構図や題材は真似させない）
 
