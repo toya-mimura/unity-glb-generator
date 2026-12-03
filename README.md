@@ -1,7 +1,8 @@
 # ELF-MN1 Diorama PoC（unity-glb-generator）
 
-AI が**毎回フルスクラッチでモデリングした**縦長のジオラマを、**Cloudflare だけで GLB にして** R2 に保存する PoC です。
-Unity 6 / URP のアプリがその GLB を実行時に読み込み、ソニーの空間再現ディスプレイ **ELF-MN1** に表示します。
+AI が**毎回フルスクラッチでモデリングした**縦長のジオラマを、**Cloudflare だけで GLB にして** R2 に保存する PoC です。  
+Unity 6 / URP のアプリがその GLB を実行時に読み込みます。  
+ソニーの空間再現ディスプレイ **ELF-MN1** に表示する想定で作成しました。  
 
 ![管理画面](docs/viewer.png)
 
@@ -9,7 +10,8 @@ Unity 6 / URP のアプリがその GLB を実行時に読み込み、ソニー�
 | --- | --- | --- | --- |
 | ![](docs/example-terrarium.png) | ![](docs/example-rose.png) | ![](docs/example-ramen.png) | ![](docs/example-bookshop.png) |
 
-どれも Gemini（またはお手本）が書いた three.js のコードから作られたもので、既存のパーツは使っていません。固定しているのは**縦長の枠（9:16、1×1×1.8）だけ**で、題材・構図・配色はプロンプトから決まります。
+どれも Gemini（またはお手本）が書いた three.js のコードから作られたもので、既存のパーツは使っていません。  
+固定しているのは**縦長の枠（9:16、1×1×1.8）だけ**で、題材・構図・配色はプロンプトから決まります。  
 
 ## 全体の流れ
 
