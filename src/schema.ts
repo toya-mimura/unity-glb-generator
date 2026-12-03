@@ -108,12 +108,10 @@ function str(s: unknown, fallback: string, maxLen = 80): string {
   return typeof s === "string" && s.trim() ? s.trim().slice(0, maxLen) : fallback;
 }
 
-/** 任意の値を SceneSpec に正規化する。使える object が1つもなければ例外。 */
-export function normalizeScene(raw: unknown): SceneSpec {
-  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const m = (r.mood && typeof r.mood === "object" ? r.mood : {}) as Record<string, unknown>;
-
-  const mood: Mood = {
+/** 任意の値を Mood に正規化する（範囲外は丸め、足りない値は DEFAULT_MOOD） */
+export function normalizeMood(raw: unknown): Mood {
+  const m = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  return {
     sunAzimuth: clamp(m.sunAzimuth, -360, 360, DEFAULT_MOOD.sunAzimuth),
     sunElevation: clamp(m.sunElevation, 5, 85, DEFAULT_MOOD.sunElevation),
     sunColor: color(m.sunColor, DEFAULT_MOOD.sunColor),
@@ -123,6 +121,12 @@ export function normalizeScene(raw: unknown): SceneSpec {
     tint: color(m.tint, DEFAULT_MOOD.tint),
     background: color(m.background, DEFAULT_MOOD.background),
   };
+}
+
+/** 任意の値を SceneSpec に正規化する。使える object が1つもなければ例外。 */
+export function normalizeScene(raw: unknown): SceneSpec {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const mood = normalizeMood(r.mood);
 
   const list = Array.isArray(r.objects) ? r.objects : [];
   const objects: SceneObject[] = [];
@@ -167,25 +171,27 @@ export function normalizeScene(raw: unknown): SceneSpec {
  * Gemini の responseSchema（OpenAPI サブセット）。
  * 構造化出力で JSON の形を縛る。値の範囲は normalizeScene で最終的に担保する。
  */
+export const GEMINI_MOOD_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    sunAzimuth: { type: "NUMBER" },
+    sunElevation: { type: "NUMBER" },
+    sunColor: { type: "STRING" },
+    sunIntensity: { type: "NUMBER" },
+    ambientColor: { type: "STRING" },
+    bloom: { type: "NUMBER" },
+    tint: { type: "STRING" },
+    background: { type: "STRING" },
+  },
+  required: ["sunAzimuth", "sunElevation", "sunColor", "ambientColor", "bloom", "background"],
+} as const;
+
 export const GEMINI_RESPONSE_SCHEMA = {
   type: "OBJECT",
   properties: {
     title: { type: "STRING" },
     theme: { type: "STRING" },
-    mood: {
-      type: "OBJECT",
-      properties: {
-        sunAzimuth: { type: "NUMBER" },
-        sunElevation: { type: "NUMBER" },
-        sunColor: { type: "STRING" },
-        sunIntensity: { type: "NUMBER" },
-        ambientColor: { type: "STRING" },
-        bloom: { type: "NUMBER" },
-        tint: { type: "STRING" },
-        background: { type: "STRING" },
-      },
-      required: ["sunAzimuth", "sunElevation", "sunColor", "ambientColor", "bloom", "background"],
-    },
+    mood: GEMINI_MOOD_SCHEMA,
     objects: {
       type: "ARRAY",
       items: {
