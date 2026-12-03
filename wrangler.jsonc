@@ -26,6 +26,10 @@
     { "binding": "SCENES", "bucket_name": "elf-diorama-scenes" }
   ],
 
+  // Cloudflare Images：Tripo 方式の GLB のテクスチャを 512px 以下に縮める（src/tripo-glb.ts）。
+  // wrangler dev ではローカルの簡易版（縮小・形式変換だけ）が使われ、課金されない。本番は「ユニークな変換」ごとに課金（月5,000件まで無料）
+  "images": { "binding": "IMAGES" },
+
   "vars": {
     // AI Gateway を使う場合に設定（空なら Gemini API を直接呼ぶ）
     "CF_ACCOUNT_ID": "",
@@ -42,6 +46,7 @@
   //   GEMINI_API_KEY_FREE  … 無料枠の API キー（任意。画面で切り替え）
   //   CF_AIG_TOKEN         … AI Gateway を「認証あり」にした場合のトークン（任意）
   //   GENERATE_TOKEN       … /api/generate と /api/settings を叩くための合言葉（任意。本番は Access で保護）
+  //   TRIPO_API_KEY        … Tripo の 3D 生成 API のキー（任意。mode=tripo を使う場合。1回 $0.20〜）
 
   "observability": { "enabled": true }
 }

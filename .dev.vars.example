@@ -2,3 +2,5 @@
 GEMINI_API_KEY=
 CF_AIG_TOKEN=
 GENERATE_TOKEN=
+# Tripo 方式（mode=tripo）を使う場合だけ。https://developers.tripo3d.ai/ で発行（1回 $0.20〜課金される）
+TRIPO_API_KEY=

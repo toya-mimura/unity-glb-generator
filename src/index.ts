@@ -4,6 +4,7 @@
 //                            mode=code（既定）… LLM がコードを書き、Browser Run で GLB 化（ジョブ。202 で jobId を返す）
 //                            mode=json        … パーツ方式（LLM は設計JSONだけ。その場で GLB を返す）
 //                            mode=mock        … LLM を使わないモック（その場で返す）
+//                            mode=tripo       … Tripo の 3D 生成 API で作る（ジョブ。TRIPO_API_KEY が必要。1回 $0.20〜）
 //   GET  /api/jobs/<id>      ジョブの状態（進み具合・結果）
 //   GET  /api/scenes         生成履歴（新しい順）
 //   GET  /api/settings       定時生成の設定と次回予定
@@ -14,7 +15,7 @@
 //   それ以外                 public/ の確認用ビューア
 //   scheduled（Cron 毎分）   config/settings.json が ON で、間隔が経っていて、前のジョブが終わっていればジョブを作る
 
-import { loadExample, type Env, type GenerateParams } from "./env";
+import { JOB_METHODS, loadExample, type Env, type GenerateParams } from "./env";
 import { availableKeys, GEMINI_MODELS, hasAnyKey, KEY_TIERS, resolveModel } from "./gemini";
 import { buildGlb } from "./glb";
 import { designWithGemini } from "./llm";
@@ -45,6 +46,7 @@ import {
   writeJob,
   type SceneMeta,
 } from "./storage";
+import { hasTripoKey, TRIPO_KEY_MISSING, TRIPO_OPTIONS } from "./tripo";
 
 export { GenerateWorkflow } from "./workflow";
 
@@ -75,7 +77,7 @@ function authorized(req: Request, env: Env): boolean {
   return req.headers.get("authorization") === `Bearer ${env.GENERATE_TOKEN}`;
 }
 
-type Mode = "code" | "json" | "mock";
+type Mode = "code" | "json" | "mock" | "tripo";
 
 interface GenerateRequest {
   prompt: string;
@@ -91,7 +93,7 @@ interface GenerateRequest {
 
 function parseMode(v: unknown, legacyMock: boolean): Mode {
   if (legacyMock) return "mock";
-  return v === "json" || v === "mock" ? v : "code";
+  return v === "json" || v === "mock" || v === "tripo" ? v : "code";
 }
 
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
@@ -145,6 +147,23 @@ async function handleGenerate(req: Request, env: Env): Promise<Response> {
     return json({ error: (e as Error).message }, 400);
   }
   const prompt = input.prompt.slice(0, 2000);
+
+  // Tripo 方式：キーが無ければ、ジョブを作らずに理由を返す
+  if (input.mode === "tripo") {
+    if (!hasTripoKey(env)) return json({ error: TRIPO_KEY_MISSING }, 400);
+    if (input.image && !/^image\/(png|jpeg)$/.test(input.image.mimeType)) {
+      return json({ error: "Tripo accepts only PNG or JPEG reference images. Convert the image or remove it." }, 400);
+    }
+    const jobId = await startJob(env, {
+      prompt,
+      method: "tripo",
+      image: input.image,
+      model: input.model,
+      keyTier: input.keyTier,
+      trigger: "manual",
+    });
+    return json({ jobId, status: "queued", poll: `/api/jobs/${jobId}` }, 202);
+  }
 
   // コード生成方式：ジョブを作ってすぐ返す（生成には数分かかる）
   if (input.mode === "code" && input.spec === undefined) {
@@ -259,6 +278,8 @@ function settingsResponse(env: Env, settings: ScheduleSettings, state: ScheduleS
       models: GEMINI_MODELS,
       keyTiers: KEY_TIERS,
       keys: availableKeys(env),
+      methods: JOB_METHODS,
+      tripo: hasTripoKey(env),
       limits: INTERVAL_LIMITS,
     },
     status,
@@ -301,10 +322,16 @@ async function runSchedule(env: Env, now: number): Promise<void> {
 
   // 先に実行時刻を書いておく：失敗しても毎分やり直して課金が膨らまないように
   const runAt = new Date(now).toISOString();
+  if (settings.method === "tripo" && !hasTripoKey(env)) {
+    // キーが無いまま予備の方式のシーンを作り続けないよう、ジョブを作らずに理由だけ残す
+    await putJson(env, STATE_KEY, { ...state, lastRunAt: runAt, lastError: TRIPO_KEY_MISSING } satisfies ScheduleState);
+    return;
+  }
   await putJson(env, STATE_KEY, { ...state, lastRunAt: runAt, lastError: undefined } satisfies ScheduleState);
   try {
     const jobId = await startJob(env, {
       prompt: settings.prompt,
+      method: settings.method,
       model: settings.model,
       keyTier: settings.keyTier,
       mock: settings.mock,
@@ -359,6 +386,11 @@ export default {
           auth: env.GENERATE_TOKEN ? "token-required" : "open",
           browser: !!env.BROWSER,
           workflow: !!env.GENERATE,
+          methods: JOB_METHODS,
+          // Tripo：キーがあるか（値は返さない）、使うモデル、テクスチャを縮める Images バインディングがあるか
+          tripo: hasTripoKey(env),
+          tripoModel: TRIPO_OPTIONS.model,
+          images: !!env.IMAGES,
         });
       }
       if (url.pathname.startsWith("/scenes/") && req.method === "GET") return await serveScene(url.pathname, env);

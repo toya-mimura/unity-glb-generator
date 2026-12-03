@@ -11,7 +11,7 @@
 ## コマンド
 
 - `npm run typecheck` … 型チェック
-- `npm run smoke` … パーツ方式の GLB を作り、glTF Validator と「1×1×1.8 の箱に収まるか」を検査
+- `npm run smoke` … パーツ方式の GLB を作り、glTF Validator と「1×1×1.8 の箱に収まるか」を検査。Tripo の後処理（箱に収める・点光源の補正・テクスチャ縮小）も検査
 - `npm run dev` … three.js を `public/vendor` にコピー（`npm run vendor`）してから `wrangler dev`。R2・Workflows・Browser Run はローカル模擬
 - `http://localhost:8787/harness/` … 生成モジュールを手で貼って実行・確認できる
 - 変更したら **typecheck と smoke を両方通してから**コミットする。ハーネスや codegen を触ったら、`/harness/` でお手本が通ることも確認する
@@ -19,7 +19,10 @@
 ## 構成
 
 - `src/index.ts` … ルーティング。`mode=code` はジョブ（Workflow）、`json` / `mock` はその場で返す
-- `src/workflow.ts` … コード生成ジョブ：書く → ブラウザで実行 → 検査 → 保存、失敗時は修正（計3回）→ パーツ方式 → モック
+- `src/workflow.ts` … コード生成ジョブ：書く → ブラウザで実行 → 検査 → 保存、失敗時は修正（計3回）→ パーツ方式 → モック。
+  `method: "tripo"` のときは `runTripo`（Gemini でプロンプトと mood → Tripo のタスク → `step.sleep` で待つ → 箱に収めて保存）
+- `src/tripo.ts` … Tripo の API（タスク作成・問い合わせ・取得）と、Gemini で英語プロンプトと mood を決める `planTripo`
+- `src/tripo-glb.ts` … Tripo の GLB の後処理（箱に収める・テクスチャを Images で 512px に縮める・extras に mood）
 - `src/codegen.ts` … コード生成のプロンプトと修正プロンプト（**生成モジュールの約束はここ**）
 - `src/browser.ts` … Browser Run でハーネスを開いて実行。ハーネスは ASSETS から直接渡し、ほかの通信はすべて遮断
 - `public/harness/harness.js` … ブラウザ側：生成コードの実行・箱へのフィット・光の補正・検査・GLB 書き出し・サムネ
@@ -40,6 +43,7 @@
   変えたら `public/harness/example-scene.js` も約束どおりに直す
 - 固定するのは**縦長の枠（9:16、`BOUNDS` 1×1×1.8）だけ**。題材・構図・配色はプロンプトから決めさせ、プロンプトやお手本で浮島などに寄せない
 - 制限値（三角形 6万・テクスチャ 12枚・512px）は `CODE_BUDGET`（codegen.ts）と `BUDGET`（harness.js）の両方にある。変えるときは両方
+  （Tripo の `face_limit` は `TRIPO_OPTIONS`（tripo.ts）にあり、`CODE_BUDGET.maxTriangles` より小さくしておく）
 - ハーネスのエラーメッセージは LLM がコードを直すための説明になる。何がだめで、どう直せばいいかを英語で具体的に書く
 - `src/` は Workers と Node の両方で動くこと（DOM / WebGL に依存しない）。ブラウザ専用のものは `public/harness/` に置く
 - GLB は最後に必ず `BOUNDS`（1×1×1.8）に収め直す。縮めたぶん、点光源の強さ（×s²）と届く距離（×s）を補正する
@@ -51,7 +55,10 @@
   （コード生成は 2〜5 分かかる）。思考パート（`thought: true`）は本文に入れない
 - 定時生成の設定（`config/settings.json`）と実行状態（`config/schedule-state.json`）は別キーに分け、互いを上書きしない。
   前のジョブ（`lastJobId`）が終わっていなければ、次の定時生成は始めない
-- 秘密情報（`GEMINI_API_KEY`（有料）、`GEMINI_API_KEY_FREE`（無料枠）、`CF_AIG_TOKEN`、`GENERATE_TOKEN`）は `wrangler secret` / ダッシュボードの Secret / `.dev.vars` だけで扱い、コミットしない。
+- Tripo 方式：API の仕様は https://developers.tripo3d.ai/ で確かめてから変える（記憶で書かない）。タスク作成は自動でやり直さない
+  （応答が失われても課金されていることがある。429 だけは作られていないので待ってやり直す）。`model_url` は期限が短いので、
+  取得・後処理・保存を1つの step で行う。失敗したら予備の方式で作り `publish: false`。テスト用に `TRIPO_BASE_URL` で偽のサーバーに向けられる
+- 秘密情報（`GEMINI_API_KEY`（有料）、`GEMINI_API_KEY_FREE`（無料枠）、`CF_AIG_TOKEN`、`GENERATE_TOKEN`、`TRIPO_API_KEY`）は `wrangler secret` / ダッシュボードの Secret / `.dev.vars` だけで扱い、コミットしない。
   画面・R2・メタには `keyTier`（`paid` / `free`）という種類名だけを出し、キーの値は返さない
 - 本番は Cloudflare Access（Worker 単位）で保護。CLI から叩くときは `.dev.vars` の `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` を
   `CF-Access-Client-Id` / `CF-Access-Client-Secret` ヘッダーに付ける。Windows で日本語プロンプトを送るときは `curl -d '日本語'` ではなく
