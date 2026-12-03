@@ -2,6 +2,7 @@
   "name": "elf-diorama-poc",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "ELF-MN1向け：AIが毎回フルスクラッチで作る縦長ジオラマを、Cloudflare（Workers / Browser Run / Workflows / R2）だけで GLB 化する PoC",
   "type": "module",
   "scripts": {

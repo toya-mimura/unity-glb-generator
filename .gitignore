@@ -15,6 +15,10 @@ public/vendor/
 .env
 .env.*
 
+# Unity 側の接続設定（Cloudflare Access の Service Token が入る）
+DioramaConfig.asset
+DioramaConfig.asset.meta
+
 # OS / エディタ
 .DS_Store
 Thumbs.db

@@ -204,4 +204,6 @@ curl -X POST https://<worker>/api/settings -H "CF-Access-Client-Id: <id>" -H "CF
 
 ## ライセンス
 
-未定（クライアント案件の扱いに合わせて決める）
+[MIT License](LICENSE)
+
+「Sony」「ELF-MN1」は、それぞれの権利者の商標または製品名です。このプロジェクトはソニーとは無関係の非公式なもので、動作確認用の想定ディスプレイとして名前を挙げているだけです。
