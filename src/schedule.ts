@@ -4,6 +4,7 @@
 //   config/schedule-state.json  … Cron と Workflow が書き換える実行状態（前回実行時刻・ジョブなど）
 // 2つに分けているのは、設定の保存と Cron の実行が同時に起きても互いの値を上書きしないため。
 
+import { isJobMethod, type JobMethod } from "./env";
 import { GEMINI_MODELS, isGeminiModel, isKeyTier, KEY_TIERS, type GeminiModel, type KeyTier } from "./gemini";
 
 export const SETTINGS_KEY = "config/settings.json";
@@ -16,7 +17,9 @@ export interface ScheduleSettings {
   enabled: boolean;
   intervalValue: number;
   intervalUnit: IntervalUnit;
-  /** 定時生成に使うモデル */
+  /** 方式（code = コード生成、tripo = Tripo の 3D 生成 API。1回 $0.20〜） */
+  method: JobMethod;
+  /** 定時生成に使うモデル（tripo のときは、プロンプトと mood を決めるのに使う） */
   model: GeminiModel;
   /** 定時生成に使うキー（paid / free） */
   keyTier: KeyTier;
@@ -53,6 +56,7 @@ export const DEFAULT_SETTINGS: ScheduleSettings = {
   enabled: false,
   intervalValue: 12,
   intervalUnit: "hours",
+  method: "code",
   model: GEMINI_MODELS[0],
   keyTier: KEY_TIERS[0],
   prompt: "",
@@ -76,6 +80,7 @@ export function mergeSettings(current: ScheduleSettings, patch: unknown): Schedu
   const lim = INTERVAL_LIMITS[next.intervalUnit];
   next.intervalValue = Math.min(lim.max, Math.max(lim.min, next.intervalValue));
 
+  if (isJobMethod(p.method)) next.method = p.method;
   if (isGeminiModel(p.model)) next.model = p.model;
   if (isKeyTier(p.keyTier)) next.keyTier = p.keyTier;
   if (typeof p.prompt === "string") next.prompt = p.prompt.slice(0, 1000);

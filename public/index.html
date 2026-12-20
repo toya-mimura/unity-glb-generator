@@ -84,6 +84,7 @@
         <option value="code" selected>コード生成（毎回フルスクラッチ・推奨）</option>
         <option value="json">パーツ方式（軽量・速い）</option>
         <option value="mock">モック（LLMを使わない）</option>
+        <option value="tripo">Tripo（3D生成API・1回 $0.20〜）</option>
       </select>
     </div>
     <div class="row">
@@ -106,6 +107,11 @@
         <option value="hours">時間ごと</option>
       </select>
     </div>
+    <label for="schedMethod">方式</label>
+    <select id="schedMethod">
+      <option value="code">コード生成</option>
+      <option value="tripo">Tripo（3D生成API・1回 $0.20〜）</option>
+    </select>
     <label for="schedModel">モデル</label>
     <select id="schedModel"></select>
     <label for="schedKeyTier">APIキー</label>
@@ -289,10 +295,11 @@ async function refreshHistory() {
   return list;
 }
 
-const MODE_LABEL = { code: "コード生成", json: "パーツ方式", mock: "モック" };
+const MODE_LABEL = { code: "コード生成", json: "パーツ方式", mock: "モック", tripo: "Tripo" };
 const PHASE_LABEL = {
   queued: "順番待ち", "writing-code": "AI がコードを書いています", running: "ブラウザで組み立て中",
   repairing: "エラーを AI が修正中", fallback: "パーツ方式に切り替え中", saving: "保存中", done: "完了", failed: "失敗",
+  "tripo-planning": "AI がプロンプトと演出を決めています", "tripo-generating": "Tripo が 3D モデルを生成中", "tripo-processing": "GLB を箱に収めています",
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -304,7 +311,8 @@ async function waitForJob(jobId) {
     const job = await res.json();
     const p = job.progress ?? {};
     const sec = Math.round((Date.now() - t0) / 1000);
-    msg(`${PHASE_LABEL[p.phase] ?? job.status}${p.attempt ? `（${p.attempt}回目）` : ""}… ${sec}秒`);
+    const step = p.phase?.startsWith("tripo") ? (p.progress != null ? `（${p.progress}%）` : "") : p.attempt ? `（${p.attempt}回目）` : "";
+    msg(`${PHASE_LABEL[p.phase] ?? job.status}${step}… ${sec}秒`);
     if (job.status === "complete" && job.output) return job.output;
     if (job.status === "errored" || job.status === "terminated" || p.phase === "failed") {
       throw new Error(`生成に失敗しました：${JSON.stringify(job.error ?? p.lastError ?? job.status)}`);
@@ -317,7 +325,7 @@ async function generate() {
   btn.disabled = true;
   $("overlay").style.display = "grid";
   const mode = $("mode").value;
-  msg(mode === "code" ? "受け付け中…（コード生成は1〜数分かかります）" : "生成中…");
+  msg(mode === "code" ? "受け付け中…（コード生成は1〜数分かかります）" : mode === "tripo" ? "受け付け中…（Tripo は1〜3分ほどかかります）" : "生成中…");
   store.set("diorama-token", $("token").value);
   try {
     const form = new FormData();
@@ -337,7 +345,7 @@ async function generate() {
     const meta = res.status === 202 ? await waitForJob(data.jobId) : data;
     await refreshHistory();
     await loadScene(meta);
-    if (meta.source.endsWith("fallback")) msg("コード生成がうまくいかず、予備の方式で作りました（右の「失敗の記録」参照）", "warn");
+    if (meta.source.endsWith("fallback")) msg(`${mode === "tripo" ? "Tripo" : "コード生成"}がうまくいかず、予備の方式で作りました（右の「失敗の記録」参照）`, "warn");
     else msg(`生成しました：${meta.title}`, "ok");
   } catch (e) {
     msg(e.message, "err");
@@ -374,7 +382,18 @@ fetch("/api/health").then((r) => r.json()).then((h) => {
   $("health").textContent = `LLM: ${h.llm}${h.model ? " (" + h.model + ")" : ""} · ${h.gateway} · ${h.auth}${h.llm === "mock-only" ? " · キー未設定のためコード生成はお手本を使用" : ""}`;
   fillModels($("model"), h.models ?? [h.model], store.get("diorama-model") || h.model);
   fillKeyTiers($("keyTier"), h.keyTiers, h.keys, store.get("diorama-key-tier") || "paid");
+  markTripo($("mode"), h.tripo);
 }).catch(() => ($("health").textContent = "health check failed"));
+
+/** TRIPO_API_KEY が無ければ Tripo を選べなくする */
+function markTripo(select, available) {
+  const opt = select.querySelector('option[value="tripo"]');
+  if (!opt || available !== false) return;
+  opt.disabled = true;
+  if (!opt.textContent.includes("未登録")) opt.textContent += "（TRIPO_API_KEY 未登録）";
+  // 定時生成の設定は保存されている値を見せたままにする（実行時にサーバーが理由をエラーに残す）
+  if (select.id === "mode" && select.value === "tripo") select.value = "code";
+}
 
 // ---------- 定時生成 ----------
 function schedMsg(text, kind = "") {
@@ -386,6 +405,8 @@ function renderSchedule(data) {
   const s = data.settings;
   fillModels($("schedModel"), data.models, s.model);
   fillKeyTiers($("schedKeyTier"), data.keyTiers, data.keys, s.keyTier);
+  $("schedMethod").value = s.method ?? "code";
+  markTripo($("schedMethod"), data.tripo);
   $("schedEnabled").checked = s.enabled;
   $("schedValue").value = s.intervalValue;
   $("schedUnit").value = s.intervalUnit;
@@ -433,6 +454,7 @@ $("schedSave").onclick = async () => {
       enabled: $("schedEnabled").checked,
       intervalValue: Number($("schedValue").value),
       intervalUnit: $("schedUnit").value,
+      method: $("schedMethod").value,
       model: $("schedModel").value,
       keyTier: $("schedKeyTier").value,
       prompt: $("schedTextarea").value,

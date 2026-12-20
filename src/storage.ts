@@ -4,7 +4,7 @@ export interface StorageEnv {
   SCENES: R2Bucket;
 }
 
-export type SceneMode = "code" | "json" | "mock";
+export type SceneMode = "code" | "json" | "mock" | "tripo";
 
 export interface SceneMeta {
   id: string;
@@ -12,9 +12,9 @@ export interface SceneMeta {
   theme?: string;
   prompt: string;
   hasImage: boolean;
-  /** code = LLM がコードを書いた / json = パーツ方式 / mock = お手本・モック */
+  /** code = LLM がコードを書いた / json = パーツ方式 / mock = お手本・モック / tripo = Tripo の 3D 生成 API */
   mode: SceneMode;
-  /** 生成の経路（gemini / mock / mock-fallback / json-fallback / spec / example） */
+  /** 生成の経路（gemini / mock / mock-fallback / json-fallback / spec / example / tripo） */
   source: string;
   /** manual = ビューア / API から、schedule = Cron の定時生成 */
   trigger?: "manual" | "schedule";
@@ -116,9 +116,23 @@ export async function saveScene(
 
 export interface JobProgress {
   id: string;
-  phase: "queued" | "writing-code" | "running" | "repairing" | "fallback" | "saving" | "done" | "failed";
+  phase:
+    | "queued"
+    | "writing-code"
+    | "running"
+    | "repairing"
+    | "fallback"
+    | "saving"
+    | "done"
+    | "failed"
+    // Tripo 方式：Gemini がプロンプトと mood を決める → Tripo が作る → 箱に収める
+    | "tripo-planning"
+    | "tripo-generating"
+    | "tripo-processing";
   attempt: number;
   message?: string;
+  /** Tripo の進み具合（0〜100） */
+  progress?: number;
   lastError?: string;
   updatedAt: string;
 }

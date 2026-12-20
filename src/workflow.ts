@@ -7,8 +7,12 @@
 //      （Unity には前回の成功作が出続ける）
 //
 // 各段階は step.do に分けてあるので、途中で落ちても成功済みの段階はやり直さない。
+//
+// method=tripo のときは runTripo（Tripo の 3D 生成 API）：Gemini がプロンプトと mood を決める → Tripo にタスクを作る
+// → step.sleep で間を空けて終わるまで待つ → GLB を取って箱に収める → 保存。失敗したら上の ④ と同じ予備の方式へ。
 
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
+import { NonRetryableError } from "cloudflare:workflows";
 import { runInBrowser } from "./browser";
 import { repairSceneCode, writeSceneCode } from "./codegen";
 import { loadExample, type Env, type GenerateParams } from "./env";
@@ -19,10 +23,29 @@ import { designWithGemini } from "./llm";
 import { mockScene } from "./mock";
 import { STATE_KEY, type ScheduleState } from "./schedule";
 import { base64ToBytes, putJson, readJson, saveScene, takeUpload, writeJob, type SceneMeta } from "./storage";
+import {
+  createTripoTask,
+  downloadTripoFile,
+  getTripoTask,
+  hasTripoKey,
+  isTerminal,
+  planTripo,
+  TRIPO_KEY_MISSING,
+  TRIPO_OPTIONS,
+  TRIPO_POLL,
+  TripoError,
+  type TripoStatus,
+} from "./tripo";
+import { fitTripoGlb } from "./tripo-glb";
 
 const MAX_ATTEMPTS = 3;
 
 type RunOutcome = { ok: true; meta: SceneMeta } | { ok: false; phase: string; error: string };
+type Failure = { phase: string; error: string };
+type Image = { mimeType: string; base64: string } | undefined;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47];
 
 export class GenerateWorkflow extends WorkflowEntrypoint<Env, GenerateParams> {
   async run(event: WorkflowEvent<GenerateParams>, step: WorkflowStep): Promise<SceneMeta> {
@@ -32,6 +55,16 @@ export class GenerateWorkflow extends WorkflowEntrypoint<Env, GenerateParams> {
     const example = await loadExample(env);
     const image = imageKey ? await takeUpload(env, imageKey) : undefined;
     const useLlm = !event.payload.mock && hasAnyKey(env);
+
+    if (event.payload.method === "tripo") {
+      try {
+        return await this.runTripo(event.payload, step, image);
+      } catch (e) {
+        await writeJob(env, { id, phase: "failed", attempt: 0, lastError: (e as Error).message });
+        await this.recordSchedule(trigger, id, undefined, (e as Error).message);
+        throw e;
+      }
+    }
 
     let code = "";
     let last: { phase: string; error: string } | undefined;
@@ -130,47 +163,14 @@ export class GenerateWorkflow extends WorkflowEntrypoint<Env, GenerateParams> {
       }
 
       // ④ フォールバック：パーツ方式（JSON）→ モック。latest.json は更新しない
-      const meta = await step.do("fallback", { retries: { limit: 1, delay: "5 seconds" } }, async () => {
-        await writeJob(env, { id, phase: "fallback", attempt: MAX_ATTEMPTS, lastError: last?.error });
-        let spec;
-        let source = "mock-fallback";
-        let jsonModel: string | undefined;
-        let jsonKeyTier: string | undefined;
-        // Gemini 自体が失敗しているときは呼び直さない
-        if (useLlm && last?.phase !== "llm") {
-          try {
-            const r = await designWithGemini(env, { prompt, image, ...choice });
-            spec = r.spec;
-            source = "json-fallback";
-            jsonModel = r.model;
-            jsonKeyTier = r.keyTier;
-          } catch {}
-        }
-        spec ??= mockScene(prompt);
-        const { glb, stats } = await buildGlb(spec, `${id}:${prompt}`);
-        const saved = await saveScene(
-          env,
-          {
-            id,
-            title: spec.title,
-            theme: spec.theme,
-            prompt,
-            hasImage: !!image,
-            mode: source === "json-fallback" ? "json" : "mock",
-            source,
-            trigger,
-            model: jsonModel ?? model,
-            keyTier: jsonKeyTier ?? keyTier,
-            error: last ? `[${last.phase}] ${last.error}`.slice(0, 2000) : undefined,
-            attempts: MAX_ATTEMPTS,
-            createdAt: new Date().toISOString(),
-            stats,
-          },
-          { glb, detail: { spec }, code: code || undefined },
-          { publish: false },
-        );
-        await writeJob(env, { id, phase: "done", attempt: MAX_ATTEMPTS, message: "fallback", lastError: last?.error });
-        return saved;
+      const meta = await this.fallback(step, event.payload, {
+        image,
+        useLlm,
+        last,
+        attempts: MAX_ATTEMPTS,
+        model,
+        keyTier,
+        code: code || undefined,
       });
       await this.recordSchedule(trigger, id, meta.id, meta.error);
       return meta;
@@ -179,6 +179,215 @@ export class GenerateWorkflow extends WorkflowEntrypoint<Env, GenerateParams> {
       await this.recordSchedule(trigger, id, undefined, (e as Error).message);
       throw e;
     }
+  }
+
+  /**
+   * 予備の方式：パーツ方式（JSON）→ モックで作って保存する。latest.json は更新しない（publish: false）。
+   * コード生成と Tripo の両方の失敗で使う
+   */
+  private async fallback(
+    step: WorkflowStep,
+    p: GenerateParams,
+    opts: { image: Image; useLlm: boolean; last?: Failure; attempts: number; model?: string; keyTier?: string; code?: string },
+  ): Promise<SceneMeta> {
+    const env = this.env;
+    const { id, prompt, trigger } = p;
+    const { image, useLlm, last } = opts;
+    return step.do("fallback", { retries: { limit: 1, delay: "5 seconds" } }, async () => {
+      await writeJob(env, { id, phase: "fallback", attempt: opts.attempts, lastError: last?.error });
+      let spec;
+      let source = "mock-fallback";
+      let jsonModel: string | undefined;
+      let jsonKeyTier: string | undefined;
+      // Gemini 自体が失敗しているときは呼び直さない
+      if (useLlm && last?.phase !== "llm") {
+        try {
+          const r = await designWithGemini(env, { prompt, image, model: p.model, keyTier: p.keyTier });
+          spec = r.spec;
+          source = "json-fallback";
+          jsonModel = r.model;
+          jsonKeyTier = r.keyTier;
+        } catch {}
+      }
+      spec ??= mockScene(prompt);
+      const { glb, stats } = await buildGlb(spec, `${id}:${prompt}`);
+      const saved = await saveScene(
+        env,
+        {
+          id,
+          title: spec.title,
+          theme: spec.theme,
+          prompt,
+          hasImage: !!image,
+          mode: source === "json-fallback" ? "json" : "mock",
+          source,
+          trigger,
+          model: jsonModel ?? opts.model,
+          keyTier: jsonKeyTier ?? opts.keyTier,
+          error: last ? `[${last.phase}] ${last.error}`.slice(0, 2000) : undefined,
+          attempts: opts.attempts,
+          createdAt: new Date().toISOString(),
+          stats,
+        },
+        { glb, detail: { spec }, code: opts.code },
+        { publish: false },
+      );
+      await writeJob(env, { id, phase: "done", attempt: opts.attempts, message: "fallback", lastError: last?.error });
+      return saved;
+    });
+  }
+
+  /**
+   * Tripo 方式。① Gemini でプロンプトと mood → ② タスク作成 → ③ 待つ（step.sleep）→ ④ GLB を取って箱に収めて保存。
+   * どこかで失敗したら予備の方式（fallback）で作り、latest.json は更新しない
+   */
+  private async runTripo(p: GenerateParams, step: WorkflowStep, image: Image): Promise<SceneMeta> {
+    const env = this.env;
+    const { id, prompt, trigger } = p;
+    const choice = { model: p.model, keyTier: p.keyTier };
+    const useLlm = !p.mock && hasAnyKey(env);
+    let last: Failure | undefined;
+    let planModel: string | undefined;
+    let planKeyTier: string | undefined;
+
+    try {
+      if (!hasTripoKey(env)) throw new Error(TRIPO_KEY_MISSING);
+
+      // ① Tripo 用の英語プロンプトと mood（Gemini が使えなければ、そのままのプロンプトと既定の mood）
+      const plan = await step.do("tripo-plan", { retries: { limit: 1, delay: "10 seconds" }, timeout: "5 minutes" }, async () => {
+        await writeJob(env, { id, phase: "tripo-planning", attempt: 1 });
+        const r = useLlm
+          ? await planTripo(env, { prompt, image, ...choice })
+          : await planTripo({}, { prompt, image });
+        return { ...r, negativePrompt: r.negativePrompt ?? null, model: r.model ?? null, keyTier: r.keyTier ?? null, via: r.via ?? null, planError: r.planError ?? null };
+      });
+      planModel = plan.model ?? undefined;
+      planKeyTier = plan.keyTier ?? undefined;
+
+      // ② タスクを作る。自動リトライはしない：応答が失われてもタスクができて課金されていることがあるため。
+      //    レート制限・同時実行数の上限（429）だけは「作られていない」とわかるので、少し待ってやり直す
+      const task = await step.do("tripo-create", { retries: { limit: 0, delay: "1 second" }, timeout: "3 minutes" }, async () => {
+        await writeJob(env, { id, phase: "tripo-generating", attempt: 1, progress: 0 });
+        for (let i = 0; ; i++) {
+          try {
+            return await createTripoTask(env, {
+              prompt: plan.tripoPrompt,
+              negativePrompt: plan.negativePrompt ?? undefined,
+              image,
+            });
+          } catch (e) {
+            if (e instanceof TripoError && e.status === 429 && i < 4) {
+              await sleep(2000 * 2 ** i);
+              continue;
+            }
+            throw e;
+          }
+        }
+      });
+
+      // ③ 終わるまで待つ（1秒に1回より多くは問い合わせない）
+      let final: { status: TripoStatus; error: string | null } | undefined;
+      for (let i = 0; i < TRIPO_POLL.maxPolls; i++) {
+        await step.sleep(`tripo-wait-${i}`, `${TRIPO_POLL.intervalSeconds} seconds`);
+        const t = await step.do(
+          `tripo-poll-${i}`,
+          { retries: { limit: 3, delay: "5 seconds", backoff: "exponential" }, timeout: "1 minute" },
+          async () => {
+            const r = await getTripoTask(env, task.taskId);
+            await writeJob(env, { id, phase: "tripo-generating", attempt: 1, progress: r.progress, message: r.status });
+            return { status: r.status, error: r.error ?? null };
+          },
+        );
+        if (isTerminal(t.status)) {
+          final = t;
+          break;
+        }
+      }
+      if (!final) {
+        throw new Error(`Tripo task ${task.taskId} did not finish within ${(TRIPO_POLL.maxPolls * TRIPO_POLL.intervalSeconds) / 60} minutes`);
+      }
+      if (final.status !== "success") throw new Error(final.error ?? `Tripo task ended with status "${final.status}"`);
+
+      // ④ 取得 → 箱に収める → 検査 → 保存。GLB は大きくて step の戻り値で渡せず、URL の期限も短いので1つの step で行う
+      const meta = await step.do("tripo-save", { retries: { limit: 2, delay: "5 seconds" }, timeout: "5 minutes" }, async () => {
+        await writeJob(env, { id, phase: "tripo-processing", attempt: 1, progress: 100 });
+        // 期限切れを避けるため、取りに行く直前にタスクを読み直して新しい URL をもらう
+        const t = await getTripoTask(env, task.taskId);
+        if (t.status !== "success" || !t.modelUrl) throw new Error(`Tripo task has no model_url (status ${t.status})`);
+        const raw = await downloadTripoFile(t.modelUrl);
+        let fitted;
+        try {
+          fitted = await fitTripoGlb(raw, { title: plan.title, theme: plan.theme, mood: plan.mood, images: env.IMAGES });
+        } catch (e) {
+          throw new NonRetryableError((e as Error).message);
+        }
+        const check = await inspectGlb(fitted.glb);
+        if (!check.ok) throw new NonRetryableError(`Tripo GLB failed inspection: ${check.problems.join("; ")}`);
+
+        // Tripo のプレビュー画像は、PNG ならサムネイルに使う（形式が違えば使わない）
+        let thumbnail: Uint8Array | null = null;
+        if (t.renderedImageUrl) {
+          try {
+            const img = await downloadTripoFile(t.renderedImageUrl, 4 * 1024 * 1024);
+            if (PNG_SIGNATURE.every((b, i) => img[i] === b)) thumbnail = img;
+          } catch {}
+        }
+
+        const warnings = [...fitted.warnings];
+        if (plan.planError) warnings.push(plan.planError);
+        await writeJob(env, { id, phase: "saving", attempt: 1, progress: 100 });
+        return saveScene(
+          env,
+          {
+            id,
+            title: plan.title,
+            theme: plan.theme,
+            prompt,
+            hasImage: !!image,
+            mode: "tripo",
+            source: "tripo",
+            trigger,
+            model: plan.model ?? undefined,
+            keyTier: plan.keyTier ?? undefined,
+            via: plan.via ?? undefined,
+            attempts: 1,
+            warnings,
+            createdAt: new Date().toISOString(),
+            stats: { ...fitted.stats, triangles: check.triangles },
+          },
+          {
+            glb: fitted.glb,
+            thumbnail,
+            detail: {
+              mood: plan.mood,
+              theme: plan.theme,
+              stats: fitted.stats,
+              warnings,
+              tripo: {
+                taskId: task.taskId,
+                type: task.type,
+                prompt: task.type === "text_to_model" ? plan.tripoPrompt : undefined,
+                negativePrompt: task.type === "text_to_model" ? plan.negativePrompt ?? undefined : undefined,
+                plannedBy: plan.plannedBy,
+                options: TRIPO_OPTIONS,
+                costAmount: t.costAmount,
+                creditsConsumed: t.creditsConsumed,
+              },
+            },
+          },
+        );
+      });
+
+      await writeJob(env, { id, phase: "done", attempt: 1, progress: 100 });
+      await this.recordSchedule(trigger, id, meta.id);
+      return meta;
+    } catch (e) {
+      last = { phase: "tripo", error: (e as Error).message };
+    }
+
+    const meta = await this.fallback(step, p, { image, useLlm, last, attempts: 1, model: planModel, keyTier: planKeyTier });
+    await this.recordSchedule(trigger, id, meta.id, meta.error);
+    return meta;
   }
 
   /** 定時生成のジョブなら、結果を config/schedule-state.json に書く（ビューアの「前回の結果」） */
