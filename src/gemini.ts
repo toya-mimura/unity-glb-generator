@@ -18,7 +18,7 @@ export interface GeminiEnv {
 // ---------- モデル ----------
 
 /** ビューア / 定時生成で選べるモデル。増やすときはここに足す（先頭が既定） */
-export const GEMINI_MODELS = ["gemini-4-hydrogen", "gemini-4-neon"] as const;
+export const GEMINI_MODELS = ["gemini-4-hydrogen", "gemini-4-neon", "gemini-helium"] as const;
 export type GeminiModel = (typeof GEMINI_MODELS)[number];
 
 export function isGeminiModel(v: unknown): v is GeminiModel {

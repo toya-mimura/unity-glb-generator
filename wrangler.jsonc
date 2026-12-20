@@ -30,7 +30,7 @@
     // AI Gateway を使う場合に設定（空なら Gemini API を直接呼ぶ）
     "CF_ACCOUNT_ID": "",
     "AI_GATEWAY_ID": "",
-    // 既定のモデル。選べるのは src/gemini.ts の GEMINI_MODELS（gemini-4-hydrogen / gemini-4-neon）
+    // 既定のモデル。選べるのは src/gemini.ts の GEMINI_MODELS（gemini-4-hydrogen / gemini-4-neon / gemini-helium）
     "GEMINI_MODEL": "gemini-4-hydrogen"
   },
 
